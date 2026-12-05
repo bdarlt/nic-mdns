@@ -1,0 +1,42 @@
+version: "2"
+
+run:
+  go: "1.27"
+
+linters:
+  default: standard
+  enable:
+    - contextcheck   # ensures UDP listeners and handlers respect context cancellation
+    - errorlint      # enforces errors.Is/As for network and timeout error handling
+    - gocognit       # flags overly complex DNS packet parsing/compression logic
+    - gosec          # critical for binary parsing (e.g., G115 integer overflow checks)
+    - govet          # includes Go 1.27's updated modernizers and stdversion checks
+    - modernize      # suggests modern Go idioms (introduced in v2.6.0)
+    - nilnil         # prevents returning (nil, nil) on invalid or ignored mDNS packets
+    - prealloc       # reduces slice allocations when building DNS resource records
+    - revive         # flexible style and exported API documentation checks
+    - unparam        # catches unused parameters in packet handlers
+
+  settings:
+    gocognit:
+      min-complexity: 25 # slightly higher allowance for DNS label compression loops
+    gosec:
+      excludes:
+        - G404 # allow math/rand/v2 for mDNS jitter/backoff timers (non-cryptographic)
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # disable unless optimizing struct memory layout manually
+
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - gocognit
+          - gosec
+          - prealloc
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
