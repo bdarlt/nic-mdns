@@ -6,17 +6,17 @@ run:
 linters:
   default: standard
   enable:
-    - contextcheck   # ensures UDP listeners and handlers respect context cancellation
-    - errorlint      # enforces errors.Is/As for network and timeout error handling
-    - gocognit       # flags overly complex DNS packet parsing/compression logic
-    - gosec          # critical for binary parsing (e.g., G115 integer overflow checks)
-    - govet          # includes Go 1.27's updated modernizers and stdversion checks
-    - modernize      # suggests modern Go idioms (introduced in v2.6.0)
-    - nilnil         # prevents returning (nil, nil) on invalid or ignored mDNS packets
-    - prealloc       # reduces slice allocations when building DNS resource records
-    - revive         # flexible style and exported API documentation checks
-    - unparam        # catches unused parameters in packet handlers
-
+    - contextcheck # ensures UDP listeners and handlers respect context cancellation
+    - errorlint # enforces errors.Is/As for network and timeout error handling
+    - gocognit # flags overly complex DNS packet parsing/compression logic
+    - gosec # critical for binary parsing (e.g., G115 integer overflow checks)
+    - govet # includes Go 1.27's updated modernizers and stdversion checks
+    - modernize # suggests modern Go idioms (introduced in v2.6.0)
+    - nilnil # prevents returning (nil, nil) on invalid or ignored mDNS packets
+    - prealloc # reduces slice allocations when building DNS resource records
+    - revive # flexible style and exported API documentation checks
+    - unparam # catches unused parameters in packet handlers
+    - forbidigo
   settings:
     gocognit:
       min-complexity: 25 # slightly higher allowance for DNS label compression loops
@@ -27,7 +27,13 @@ linters:
       enable-all: true
       disable:
         - fieldalignment # disable unless optimizing struct memory layout manually
-
+    forbidigo:
+      forbid:
+        - pattern: "^(res|cfg|mgr|svc|repo)$"
+          msg: "Avoid abbreviations; use full words (e.g., request, response, config, manager)."
+    revive:
+        rules:
+          - name: var-naming
   exclusions:
     rules:
       - path: _test\.go

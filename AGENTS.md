@@ -1,0 +1,117 @@
+# AGENTS.md
+
+Guidance for agents working in `nic-mdns`, a small Linux-only Go mDNS responder.
+It answers `.local` hostname queries on a **per-NIC basis**: a query arriving on
+`eth0` is answered with `eth0`'s own IPv4 address, and likewise for `wlan0`.
+
+## Critical gotchas (read first)
+
+- **The code only builds for Linux.** `main.go` uses `golang.org/x/sys/unix` APIs
+  (`SetsockoptInt`, `SO_REUSEPORT`, `SO_BINDTODEVICE`, `IPMreq`, `IPMreqn`) that
+  do **not** exist on the `windows` target. `go build ./...` on a Windows host
+  fails with `undefined: unix.SetsockoptInt`. Always validate with an explicit
+  Linux cross-build:
+  ```sh
+  GOOS=linux GOARCH=amd64 go build ./...   # this is the "it compiles" check here
+  ```
+  gopls/IDE diagnostics will also show these "undefined" errors on Windows; they
+  are a platform artifact, not a real bug.
+- **`main.go` carries no build tag**, so it is always compiled. Because of the
+  `unix` dependency above, this effectively makes the whole module Linux-only.
+  If you split platform-specific code, keep in mind there is currently no
+  `_linux.go` / `_windows.go` separation.
+- **`gemini-main.nogo` is not compiled** (the `.nogo` suffix keeps `go build`
+  from touching it). It is an alternate/experimental responder draft and
+  currently has imports that are not modules (e.g. `"https://github.com"`) and
+  imports `golang.org/x/net/ipv4`, which is only an indirect dependency. If you
+  rename it to a `.go` file it will break the build; it needs cleanup first.
+- **The `nic-mdns` file at repo root** is a build artifact (a binary produced
+  by a build), not source. The `.gitignore` ignores `*.exe` etc. but not this
+  extension-less binary name.
+- **Run as root / with `CAP_NET_RAW`.** `SO_BINDTODEVICE` requires elevated
+  privileges; without them socket setup fails and `listenInterface` retries in a
+  loop (`5s` on setup failure, `2s` after a read error before reopening).
+
+## Build / vet / lint commands
+
+```sh
+GOOS=linux GOARCH=amd64 go build ./...   # primary compile check on this repo
+GOOS=linux GOARCH=amd64 go vet ./...     # vet for the real target
+golangci-lint run                        # config is .golangci.yml (v2 format)
+golangci-lint fmt                        # gofumpt + goimports formatters
+```
+
+- **There are no tests** (no `_test.go` files). Do not invent a test harness
+  unless asked.
+- `.golangci.yml` uses the **golangci-lint v2** schema (`version: "2"`). Notable
+  enabled linters and why they matter here:
+  - `gosec` (G115 integer overflow matters for binary parsing); `G404` is
+    excluded so `math/rand/v2` is allowed for jitter/backoff.
+  - `gocognit` threshold `min-complexity: 25` (higher tolerance for DNS packet
+    parsing / label compression loops).
+  - `contextcheck`, `errorlint`, `nilnil`, `prealloc`, `revive`, `unparam`,
+    `modernize`, `govet` with `enable-all` but `fieldalignment` disabled.
+  - `_test.go` files are exempt from `gocognit`, `gosec`, `prealloc`.
+
+## Architecture and control flow
+
+Single `package main`, driven from `main.go`:
+
+1. `main()` (`main.go`) resolves `224.0.0.251:5353` and spawns one
+   `listenInterface` goroutine per entry in the `ifaces` slice, then blocks on a
+   `sync.WaitGroup` forever.
+2. `listenInterface` (`main.go`) owns the per-NIC lifecycle loop:
+   - `openMcastSocket(ifname)` creates a UDP socket with `SO_REUSEADDR` +
+     `SO_REUSEPORT` (so it can coexist with `avahi-daemon`), pins it to the NIC
+     with `SO_BINDTODEVICE`, and joins the mDNS group with `IP_ADD_MEMBERSHIP`
+     (prefers `IPMreqn`/ifindex, falls back to `IPMreq`).
+   - Reads packets, `dns.Msg.Unpack`s them, skips `msg.Response` packets (only
+     queries get answered), and re-resolves the NIC's IPv4 **per query** via
+     `getInterfaceIPv4` so DHCP changes take effect without restart.
+   - Builds an authoritative `A` record reply for matching names, `Pack`s, and
+     writes it back to the sender `dst`.
+   - On read error: closes the socket, sleeps `2s`, breaks to reopen. On setup
+     error: logs and sleeps `5s` before retrying.
+3. `getInterfaceIPv4(name)` returns the first IPv4 (via `ip.To4()`); errors if
+   the interface has no IPv4.
+
+## Configuration lives in package-level vars
+
+There is **no CLI flag / env / config-file parsing**. To change behavior, edit
+`main.go` directly:
+
+- `ifaces = []string{"eth0", "wlan0"}` — which NICs to serve.
+- `vhosts` — a `map[string]struct{}` of **lowercase, fully-qualified** names
+  **including the trailing dot** (`"home.local."`). Matching is done with
+  `strings.ToLower(q.Name)`, so keys must be lowercase and end in `.`.
+- `ttl = 120` — TTL on returned `A` records.
+- `mcastAddr` / `mcastIP` — the mDNS group `224.0.0.251:5353`.
+
+Only `A` and `ANY` query types are answered; anything else is ignored. Other
+record types (`AAAA`, PTR, SRV) are intentionally not implemented.
+
+## Conventions
+
+- Doc comments reference identifiers with Go doc links (`[mcastAddr]`,
+  `[unix.SO_REUSEADDR]`) and use `//` lines above exported and key unexported
+  functions.
+- Logging is the standard `log` package with a `[ifname]` prefix per interface
+  (e.g. `log.Printf("[%s] ...", ifname)`). `gemini-main.nogo` uses `slog`
+  instead, but the active code does not.
+- Error wrapping uses `fmt.Errorf("...: %w", err)`.
+- Formatting is enforced by `gofumpt` + `goimports`; run `golangci-lint fmt`.
+
+## Operational / deployment notes
+
+See `docs/gotchas.md` for the full Linux deployment checklist. Highlights:
+
+- Coexistence with `avahi-daemon` / `systemd-resolved` depends on them not
+  answering the same `.local` names (`systemd-resolved` should not set
+  `MulticastDNS=yes`).
+- On Linux, binding `0.0.0.0:5353` still can deliver packets from other NICs;
+  `SO_BINDTODEVICE` here handles that at the kernel level (needs privileges),
+  which is why the code relies on it rather than `IP_PKTINFO` filtering.
+- Open UDP `5353` in the firewall (`ufw allow 5353/udp`) or multicast replies
+  are dropped.
+- The README at repo root is a one-line description only; behavioral detail
+  lives in the package doc comment in `main.go` and in `docs/gotchas.md`.

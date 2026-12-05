@@ -46,9 +46,14 @@ var ifaces = []string{"eth0", "wlan0"}
 // vhosts defines the lowercase fully-qualified .local hostnames (including a
 // trailing dot) answered by this responder.
 var vhosts = map[string]struct{}{
-	"home.local.":      {},
-	"plex.local.":      {},
-	"nextcloud.local.": {},
+	"home.local.":   {},
+	"status.local.": {},
+	"admin.local.":  {},
+	"kwixi.local.":  {},
+	"git.local.":    {},
+	"books.local.":  {},
+	"book.local.":   {},
+	"abs.local.":    {},
 }
 
 // getInterfaceIPv4 returns the first IPv4 address assigned to name.
@@ -111,6 +116,11 @@ func openMcastSocket(ifname string) (*net.UDPConn, error) {
 				}
 				// Pin traffic on this socket to a single NIC so replies stay local to that link.
 				if e := unix.SetsockoptString(int(fd), unix.SOL_SOCKET, unix.SO_BINDTODEVICE, ifname); e != nil {
+					sockErr = e
+					return
+				}
+				// RFC 6762 section 11: mDNS packets MUST use IP TTL 255.
+				if e := unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_TTL, 255); e != nil {
 					sockErr = e
 					return
 				}
@@ -197,7 +207,7 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 
 		buf := make([]byte, 4096)
 		for {
-			n, _, err := conn.ReadFromUDP(buf)
+			n, src, err := conn.ReadFromUDP(buf)
 			if err != nil {
 				log.Printf("[%s] read error: %v (reopening socket)", ifname, err)
 				conn.Close()
@@ -225,10 +235,18 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 			resp.Authoritative = true
 			resp.Question = nil
 
-			answered := false
+			unicastReply := false
 			for _, q := range msg.Question {
 				qname := strings.ToLower(q.Name)
 				if _, ok := vhosts[qname]; !ok {
+					continue
+				}
+				// Top bit of Qclass requests a unicast reply (RFC 6762 section 5.4).
+				if q.Qclass&0x8000 != 0 {
+					unicastReply = true
+				}
+				qclass := q.Qclass & 0x7fff
+				if qclass != dns.ClassINET && qclass != dns.ClassANY {
 					continue
 				}
 				if q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY {
@@ -236,20 +254,28 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 						Hdr: dns.RR_Header{
 							Name:   q.Name,
 							Rrtype: dns.TypeA,
-							Class:  dns.ClassINET,
-							Ttl:    ttl,
+							// Cache-flush bit tells clients to replace stale records (RFC 6762 section 10.2).
+							Class: dns.ClassINET | 0x8000,
+							Ttl:   ttl,
 						},
-						A: ip4,
+						A: ip4.To4(),
 					})
-					answered = true
 				}
 			}
 
-			if answered {
-				rawResp, err := resp.Pack()
-				if err == nil {
-					_, _ = conn.WriteToUDP(rawResp, dst)
-				}
+			if len(resp.Answer) == 0 {
+				continue
+			}
+			rawResp, err := resp.Pack()
+			if err != nil {
+				continue
+			}
+			// Legacy clients query from an ephemeral port and expect a unicast
+			// reply; peers listening on 5353 accept the multicast answer.
+			if src.Port != 5353 || unicastReply {
+				_, _ = conn.WriteToUDP(rawResp, src)
+			} else {
+				_, _ = conn.WriteToUDP(rawResp, dst)
 			}
 		}
 	}
