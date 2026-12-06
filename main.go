@@ -41,6 +41,10 @@ const (
 	// ttl is the DNS record time-to-live in seconds for returned A records.
 	ttl = 120
 
+	// legacyTTL caps the TTL for legacy unicast responses (RFC 6762 section
+	// 6.7), because one-shot resolvers do not implement mDNS cache coherency.
+	legacyTTL = 10
+
 	// mdnsMaxMsgSize is the largest mDNS message RFC 6762 section 17 permits.
 	// A datagram larger than the receive buffer is truncated by the kernel and
 	// reported as a zero-length remainder, so the buffer must cover the maximum.
@@ -275,12 +279,11 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 				continue
 			}
 
-			resp := new(dns.Msg)
-			resp.SetReply(msg)
-			resp.Authoritative = true
-			resp.Question = nil
-
-			unicastReply := false
+			// Collect the questions this responder is authoritative for before
+			// building a response, because the two response shapes differ in ID,
+			// Question Section, class and TTL.
+			var matched []dns.Question
+			unicastRequested := false
 			for _, q := range msg.Question {
 				qname := strings.ToLower(q.Name)
 				if _, ok := vhosts[qname]; !ok {
@@ -289,52 +292,94 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 				}
 				// Top bit of Qclass requests a unicast reply (RFC 6762 section 5.4).
 				if q.Qclass&0x8000 != 0 {
-					unicastReply = true
+					unicastRequested = true
 				}
-				qclass := q.Qclass & 0x7fff
-				if qclass != dns.ClassINET && qclass != dns.ClassANY {
+				// Strip the QU bit so class comparison sees the real class.
+				q.Qclass &= 0x7fff
+				if q.Qclass != dns.ClassINET && q.Qclass != dns.ClassANY {
 					continue
 				}
 				if q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY {
-					resp.Answer = append(resp.Answer, &dns.A{
-						Hdr: dns.RR_Header{
-							Name:   q.Name,
-							Rrtype: dns.TypeA,
-							// Cache-flush bit tells clients to replace stale records (RFC 6762 section 10.2).
-							Class: dns.ClassINET | 0x8000,
-							Ttl:   ttl,
-						},
-						A: ip4.To4(),
-					})
+					matched = append(matched, q)
 				}
 			}
-
-			if len(resp.Answer) == 0 {
+			if len(matched) == 0 {
 				continue
 			}
+
+			// A query from an ephemeral port is a one-shot legacy resolver and
+			// needs a conventional unicast response (RFC 6762 section 6.7);
+			// anything from port 5353 is a full mDNS participant and gets the
+			// multicast shape, unicast only if it set the QU bit (section 5.4).
+			legacy := src.Port != 5353
+			resp := buildResponse(msg, matched, ip4, legacy)
+
 			rawResp, err := resp.Pack()
 			if err != nil {
 				slog.Error("pack response failed", "iface", ifname, "err", err)
 				continue
 			}
-			// Legacy clients query from an ephemeral port and expect a unicast
-			// reply; peers listening on 5353 accept the multicast answer.
-			if src.Port != 5353 || unicastReply {
-				slog.Debug("unicast reply", "iface", ifname, "to", src,
+			to := dst
+			if legacy || unicastRequested {
+				slog.Debug("unicast reply", "iface", ifname, "to", src, "legacy", legacy,
 					"answer", ip4, "answers", len(resp.Answer))
-				if _, err := conn.WriteToUDP(rawResp, src); err != nil {
-					slog.Warn("unicast write failed", "iface", ifname, "to", src, "err", err)
-				}
+				to = src
 			} else {
 				slog.Debug("multicast reply", "iface", ifname, "to", dst,
 					"answer", ip4, "answers", len(resp.Answer))
-				if _, err := conn.WriteToUDP(rawResp, dst); err != nil {
-					slog.Warn("multicast write failed", "iface", ifname, "to", dst, "err", err)
-				}
+			}
+			if _, err := conn.WriteToUDP(rawResp, to); err != nil {
+				slog.Warn("write failed", "iface", ifname, "to", to, "err", err)
 			}
 		}
 	}
 }
+
+// buildResponse builds the reply for the matched questions.
+//
+// It produces one of the two shapes RFC 6762 requires:
+//
+//   - multicast shape: ID 0, no Question Section (section 18.1, section 6),
+//     cache-flush bit set (section 10.2), TTL [ttl].
+//   - legacy unicast shape: repeats the query ID and questions, clears the
+//     cache-flush bit, and caps the TTL at 10 seconds (section 6.7).
+//
+// A QU question from a full mDNS participant is a unicast delivery of the
+// multicast shape, not a legacy response: section 5.4 states that unicast
+// replies follow the same packet generation rules as multicast replies,
+// including the cache-flush bit.
+func buildResponse(query *dns.Msg, matched []dns.Question, ip4 net.IP, legacy bool) *dns.Msg {
+	resp := new(dns.Msg)
+	resp.Response = true
+	resp.Opcode = query.Opcode
+	resp.Rcode = dns.RcodeSuccess
+	resp.Authoritative = true
+	resp.RecursionAvailable = query.RecursionDesired
+
+	class := uint16(dns.ClassINET | 0x8000)
+	recordTTL := uint32(ttl)
+	if legacy {
+		resp.Id = query.Id
+		resp.Question = matched
+		class = dns.ClassINET
+		recordTTL = min(recordTTL, legacyTTL)
+	}
+	// Multicast shape: ID 0 and no Question Section.
+
+	for _, q := range matched {
+		resp.Answer = append(resp.Answer, &dns.A{
+			Hdr: dns.RR_Header{
+				Name:   q.Name,
+				Rrtype: dns.TypeA,
+				Class:  class,
+				Ttl:    recordTTL,
+			},
+			A: ip4.To4(),
+		})
+	}
+	return resp
+}
+
 
 // main resolves [mcastAddr] and starts a [listenInterface] goroutine for each
 // interface in [ifaces]. The -log-level flag sets the minimum log severity.
