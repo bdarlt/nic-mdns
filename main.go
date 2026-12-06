@@ -40,6 +40,11 @@ const (
 
 	// ttl is the DNS record time-to-live in seconds for returned A records.
 	ttl = 120
+
+	// mdnsMaxMsgSize is the largest mDNS message RFC 6762 section 17 permits.
+	// A datagram larger than the receive buffer is truncated by the kernel and
+	// reported as a zero-length remainder, so the buffer must cover the maximum.
+	mdnsMaxMsgSize = 9000
 )
 
 // ifaces lists the network interfaces that listen for mDNS queries and answer
@@ -131,6 +136,15 @@ func openMcastSocket(ifname string) (*net.UDPConn, error) {
 					sockErr = e
 					return
 				}
+				// Choose the reply source address from this NIC rather than the
+				// routing table, so an eth0 query is never answered from wlan0.
+				// The ifindex form works before the interface has an IPv4 address.
+				if e := unix.SetsockoptIPMreqn(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_IF, &unix.IPMreqn{
+					Ifindex: int32(iface.Index),
+				}); e != nil {
+					sockErr = e
+					return
+				}
 			})
 			if err != nil {
 				return err
@@ -212,16 +226,33 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 			slog.Info("listening", "iface", ifname, "addr", mcastAddr, "ip", "none")
 		}
 
-		buf := make([]byte, 4096)
+		buf := make([]byte, mdnsMaxMsgSize)
 		for {
-			n, src, err := conn.ReadFromUDP(buf)
+			n, _, flags, src, err := conn.ReadMsgUDP(buf, nil)
 			if err != nil {
 				slog.Warn("read error", "iface", ifname, "err", err, "retry_in", "2s")
 				conn.Close()
 				time.Sleep(2 * time.Second)
 				break
 			}
+			// MSG_TRUNC reports silent data loss, not an out-of-bounds read. The
+			// kernel cannot write past buf, so there is no overrun risk; but when
+			// a datagram exceeds mdnsMaxMsgSize it copies a prefix, sets this flag,
+			// and returns no error. Without this check the shortened packet would
+			// reach Unpack and be reported as malformed, which hides a real
+			// size problem behind a parser error.
+			if flags&unix.MSG_TRUNC != 0 {
+				slog.Warn("truncated datagram dropped", "iface", ifname, "from", src, "copied", n)
+				continue
+			}
 
+			// buf[:n] is re-sliced, not resized: the Go runtime bounds-checks the
+			// slice expression and panics if n exceeds cap(buf), and n is returned
+			// by the kernel which never exceeds len(buf). Unpack bounds-checks the
+			// packet contents itself. No explicit length check is needed here, and
+			// adding one would be dead code implying a threat model that cannot
+			// occur; the risks in a DNS parser are integer overflow and unbounded
+			// allocation inside Unpack, which gosec's G115 check covers.
 			msg := new(dns.Msg)
 			if err := msg.Unpack(buf[:n]); err != nil {
 				slog.Debug("malformed packet", "iface", ifname, "from", src, "err", err)

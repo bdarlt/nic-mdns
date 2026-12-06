@@ -9,25 +9,56 @@ yet implemented.
 
 ---
 
-## ADR-001: One UDP socket per NIC, pinned with `SO_BINDTODEVICE`
+## ADR-001: Three socket options are required for per-NIC correctness
 
-**Status:** Adopted (pre-existing, reaffirmed)
+**Status:** Adopted (all three options implemented)
 
 Open a separate socket bound to `224.0.0.251:5353` for each interface in
-`ifaces`, set `SO_REUSEADDR` + `SO_REUSEPORT`, and pin it with
-`SO_BINDTODEVICE` so the kernel delivers only that NIC's multicast traffic to
-that socket.
+`ifaces`, and apply **all three** of these:
+
+| Option | Level | Controls | Without it |
+|---|---|---|---|
+| `SO_REUSEADDR` + `SO_REUSEPORT` | `SOL_SOCKET` | Multiple sockets may bind `:5353` | `EADDRINUSE`, and no coexistence with Avahi |
+| `SO_BINDTODEVICE` | `SOL_SOCKET` | Which packets **arrive** on the socket | Every socket sees every NIC's multicast |
+| `IP_MULTICAST_IF` | `IPPROTO_IP` | Which NIC the **source address is chosen from** on egress | Reply source comes from the routing table, not the receiving NIC |
+
+**`SO_BINDTODEVICE` alone is not sufficient.** It filters inbound packets but
+says nothing about outbound source selection. The kernel chooses the source
+address for a multicast send from the routing table. On a box with both NICs up
+and a default route via `eth0`, a query that arrived on `wlan0` can be answered
+from `eth0`'s address — a cross-VLAN leak, where a wireless client receives a
+reply carrying a LAN address it cannot reach.
+
+**What is sufficient:** `SO_BINDTODEVICE` for ingress + `IP_MULTICAST_IF` for
+egress, on the same socket. Use the `ip_mreqn` form (`IPMreqn` with `Ifindex`)
+rather than the address form, so the option works before the interface has an
+IPv4 address — which is the normal state for `wlan0` during AP bring-up on boot.
+The code already uses `IPMreqn` for `IP_ADD_MEMBERSHIP`, so this is consistent.
+
+**Also required for RFC 6762 compliance:** `IP_MULTICAST_TTL` = 255 (ADR-005).
 
 **Why:** The whole point of this project is per-NIC answers. On Linux, binding
 `0.0.0.0:5353` and joining the group on `eth0` still delivers packets that
 arrived on `eth1` to the same socket. Rather than filter in userspace with
 `IP_PKTINFO`, isolate at the kernel level.
 
-**Trade-off accepted:** `SO_BINDTODEVICE` requires `CAP_NET_RAW`, so the
-service must run as root or with that capability. The unprivileged alternative
-(`ipv4.PacketConn` + `FlagInterface` filtering) was rejected because it adds
-`golang.org/x/net/ipv4` as a direct dependency and moves cross-NIC leakage from
-a kernel guarantee to application logic.
+**Trade-off accepted:** `SO_BINDTODEVICE` requires `CAP_NET_RAW`, so the service
+must run as root or with that capability (see ADR-013). The unprivileged
+alternative (`ipv4.PacketConn` + `FlagInterface` filtering) was rejected because
+it adds `golang.org/x/net/ipv4` as a direct dependency and moves cross-NIC leakage
+from a kernel guarantee to application logic.
+
+**Interaction to watch:** two sockets on the same port with `SO_REUSEPORT` are
+subject to kernel delivery hashing, which can include the packet's source
+address. A query arriving on `eth0` could in principle be delivered to the
+`wlan0` socket. `SO_BINDTODEVICE` should prevent this, but verify with the
+`iface=` field in debug logs rather than assuming: a LAN client's query logged
+under `iface=wlan0` means the pinning is not holding.
+
+**Verification:** `docs/gotchas.md` §7. Local resolver tests (`getent`,
+`avahi-resolve`) cannot distinguish the NICs, because the kernel delivers every
+reply the host can reach and the resolver keeps the first. Per-NIC behavior is
+provable only from a client physically on that segment.
 
 ---
 
@@ -248,6 +279,67 @@ this is not safe!").
 **Rejected:** `User=root` with `CapabilityBoundingSet=CAP_NET_RAW`. It works but
 grants root filesystem access for no benefit, since the process needs exactly
 one capability.
+
+---
+
+## ADR-014: Do not bounds-check what the runtime already enforces
+
+**Status:** Adopted
+
+The receive path does `conn.ReadMsgUDP(buf, nil)` then `msg.Unpack(buf[:n])`
+with **no explicit `if n > len(buf)` check**, and none should be added.
+
+**Why:** `buf[:n]` is a re-slice, not a resize. The Go runtime bounds-checks the
+slice expression and panics if `n` exceeds `cap(buf)`. Separately, `n` is
+returned by the kernel, which never reports writing more bytes than the buffer
+holds. The bound is enforced twice before any of our code runs, so an explicit
+check is dead code.
+
+**Rule:** validate *values* the system reports that you cannot otherwise
+derive. Never validate *bounds* the runtime enforces. Dead defensive code is
+worse than none: it implies a threat model that cannot occur and invites
+copy-paste into places where the same check really is load-bearing.
+
+**Where the real risk lives:** a DNS parser's dangers are integer overflow on
+RDATA lengths, compression-pointer loops, label lengths over 63, and unbounded
+allocation from attacker-supplied length fields. All of those are inside
+`dns.Msg.Unpack`, not in our slice arithmetic. Our mitigation is therefore not a
+length check but the choice of library plus `gosec` with the `G115` integer
+overflow check enabled (see `.golangci.yml`).
+
+**Applies to a C-trained reader:** this is the one place where C habits actively
+mislead. In C, `buf[n]` with a kernel-supplied `n` is a live hazard because the
+compiler trusts you. In Go it is not, and adding the familiar check is pure
+noise.
+
+---
+
+## ADR-015: Check `MSG_TRUNC`, drop oversized datagrams loudly
+
+**Status:** Adopted
+
+Use `ReadMsgUDP` and reject any datagram with `flags&unix.MSG_TRUNC != 0`,
+logging a warning rather than falling through to `Unpack`. Receive buffer is
+`mdnsMaxMsgSize = 9000` (RFC 6762 §17).
+
+**Why this check exists when ADR-014 says not to check lengths:** the two are
+opposites. `MSG_TRUNC` is not an out-of-bounds defence — the kernel cannot write
+past the buffer, so there is nothing to defend. It reports **silent data loss**.
+When a datagram exceeds the buffer, the kernel copies a prefix, sets the flag,
+and returns **no error**. Without the check, the shortened packet reaches
+`Unpack`, which fails, and we log "malformed packet" — a misleading diagnosis
+that hides a real size problem behind a parser error.
+
+This is a value the system reports that we cannot otherwise derive. That is
+precisely the case ADR-014 says *should* be checked.
+
+**Why 9000 and not `dns.MaxMsgSize` (65535):** RFC 6762 §17 caps mDNS messages at
+9000 bytes. Allocating 65535 per interface would be 128 KB held for the socket's
+lifetime to accommodate packets the protocol does not permit.
+
+**Rejected:** silently growing the buffer on `MSG_TRUNC`. `recvmsg` cannot
+recover the discarded tail of a truncated datagram; the packet is gone and the
+sender must retransmit.
 
 ---
 
