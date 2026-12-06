@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "nic_mdns",
+  "project_id": "30404ad9-d880-41be-a905-cae1e9e2444b"
+}
