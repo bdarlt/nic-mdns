@@ -56,7 +56,7 @@ var vhosts = map[string]struct{}{
 	"home.local.":   {},
 	"status.local.": {},
 	"admin.local.":  {},
-	"kwixi.local.":  {},
+	"kiwix.local.":  {},
 	"git.local.":    {},
 	"books.local.":  {},
 	"book.local.":   {},
