@@ -16,9 +16,12 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -42,6 +45,10 @@ const (
 // ifaces lists the network interfaces that listen for mDNS queries and answer
 // with their own local IPv4 address.
 var ifaces = []string{"eth0", "wlan0"}
+
+// logLevel is the minimum severity emitted by the default [slog.Logger]. It is
+// set from the -log-level flag at startup and re-read for every record.
+var logLevel = new(slog.LevelVar)
 
 // vhosts defines the lowercase fully-qualified .local hostnames (including a
 // trailing dot) answered by this responder.
@@ -194,22 +201,22 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 	for {
 		conn, err := openMcastSocket(ifname)
 		if err != nil {
-			log.Printf("[%s] socket setup failed: %v (retrying in 5s)", ifname, err)
+			slog.Warn("socket setup failed", "iface", ifname, "err", err, "retry_in", "5s")
 			time.Sleep(5 * time.Second)
 			continue
 		}
 
 		if curIP, err := getInterfaceIPv4(ifname); err == nil {
-			log.Printf("[%s] listening on %s (current IP: %s)", ifname, mcastAddr, curIP)
+			slog.Info("listening", "iface", ifname, "addr", mcastAddr, "ip", curIP)
 		} else {
-			log.Printf("[%s] listening on %s (no IPv4 yet)", ifname, mcastAddr)
+			slog.Info("listening", "iface", ifname, "addr", mcastAddr, "ip", "none")
 		}
 
 		buf := make([]byte, 4096)
 		for {
 			n, src, err := conn.ReadFromUDP(buf)
 			if err != nil {
-				log.Printf("[%s] read error: %v (reopening socket)", ifname, err)
+				slog.Warn("read error", "iface", ifname, "err", err, "retry_in", "2s")
 				conn.Close()
 				time.Sleep(2 * time.Second)
 				break
@@ -217,16 +224,23 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 
 			msg := new(dns.Msg)
 			if err := msg.Unpack(buf[:n]); err != nil {
+				slog.Debug("malformed packet", "iface", ifname, "from", src, "err", err)
 				continue
 			}
 			// Ignore mDNS response packets so we only answer incoming queries.
 			if msg.Response {
+				slog.Debug("ignoring response packet", "iface", ifname, "from", src)
 				continue
+			}
+			for _, q := range msg.Question {
+				slog.Debug("query received", "iface", ifname, "from", src, "name", q.Name,
+					"type", dns.TypeToString[q.Qtype], "class", q.Qclass)
 			}
 
 			// Re-read the IPv4 address per query so DHCP changes on eth0 take effect immediately.
 			ip4, err := getInterfaceIPv4(ifname)
 			if err != nil || ip4 == nil {
+				slog.Debug("no IPv4 address, skipping", "iface", ifname, "err", err)
 				continue
 			}
 
@@ -239,6 +253,7 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 			for _, q := range msg.Question {
 				qname := strings.ToLower(q.Name)
 				if _, ok := vhosts[qname]; !ok {
+					slog.Debug("name not configured", "iface", ifname, "name", qname)
 					continue
 				}
 				// Top bit of Qclass requests a unicast reply (RFC 6762 section 5.4).
@@ -268,22 +283,41 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 			}
 			rawResp, err := resp.Pack()
 			if err != nil {
+				slog.Error("pack response failed", "iface", ifname, "err", err)
 				continue
 			}
 			// Legacy clients query from an ephemeral port and expect a unicast
 			// reply; peers listening on 5353 accept the multicast answer.
 			if src.Port != 5353 || unicastReply {
-				_, _ = conn.WriteToUDP(rawResp, src)
+				slog.Debug("unicast reply", "iface", ifname, "to", src,
+					"answer", ip4, "answers", len(resp.Answer))
+				if _, err := conn.WriteToUDP(rawResp, src); err != nil {
+					slog.Warn("unicast write failed", "iface", ifname, "to", src, "err", err)
+				}
 			} else {
-				_, _ = conn.WriteToUDP(rawResp, dst)
+				slog.Debug("multicast reply", "iface", ifname, "to", dst,
+					"answer", ip4, "answers", len(resp.Answer))
+				if _, err := conn.WriteToUDP(rawResp, dst); err != nil {
+					slog.Warn("multicast write failed", "iface", ifname, "to", dst, "err", err)
+				}
 			}
 		}
 	}
 }
 
 // main resolves [mcastAddr] and starts a [listenInterface] goroutine for each
-// interface in [ifaces].
+// interface in [ifaces]. The -log-level flag sets the minimum log severity.
 func main() {
+	level := flag.String("log-level", "info", "minimum log level: debug, info, warn, or error")
+	flag.Parse()
+
+	if err := logLevel.UnmarshalText([]byte(*level)); err != nil {
+		log.Fatalf("invalid -log-level %q: %v", *level, err)
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: logLevel,
+	})))
+
 	dst, err := net.ResolveUDPAddr("udp4", mcastAddr)
 	if err != nil {
 		log.Fatalf("resolve multicast addr: %v", err)
