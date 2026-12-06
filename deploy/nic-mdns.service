@@ -1,0 +1,29 @@
+[Unit]
+Description=Per-interface mDNS responder
+Documentation=https://github.com/your-org/nic-mdns/blob/main/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/nic-mdns -log-level=info
+Restart=on-failure
+RestartSec=5s
+
+# SO_BINDTODEVICE requires CAP_NET_RAW. AmbientCapabilities keeps it across
+# execve so the process can drop to an unprivileged user and still bind the NIC.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+
+# Dedicated unprivileged account. Do NOT use "nobody": it is shared by every
+# unprivileged service on the box, so any of them could interfere with this one.
+User=nic-mdns
+Group=nic-mdns
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
