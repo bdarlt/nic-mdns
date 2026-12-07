@@ -71,8 +71,8 @@ var vhosts = map[string]struct{}{
 	"book.local.":   {},
 	"abs.local.":    {},
 	"glances.local": {},
-	"audio.local":	{},
-	"kavita.local": {},
+	"audio.local":   {},
+	"kavita.local":  {},
 }
 
 // getInterfaceIPv4 returns the first IPv4 address assigned to name.
@@ -285,7 +285,7 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 			// Collect the questions this responder is authoritative for before
 			// building a response, because the two response shapes differ in ID,
 			// Question Section, class and TTL.
-			matched, unicastRequested := matchQuestions(msg)
+			matched, normalised, unicastRequested := matchQuestions(msg)
 			if len(matched) == 0 {
 				continue
 			}
@@ -295,7 +295,7 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 			// anything from port 5353 is a full mDNS participant and gets the
 			// multicast shape, unicast only if it set the QU bit (section 5.4).
 			legacy := src.Port != 5353
-			resp := buildResponse(msg, matched, ip4, legacy)
+			resp := buildResponse(msg, matched, normalised, ip4, legacy)
 
 			rawResp, err := resp.Pack()
 			if err != nil {
@@ -331,16 +331,21 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 // multicast shape, not a legacy response: section 5.4 states that unicast
 // replies follow the same packet generation rules as multicast replies,
 // including the cache-flush bit.
+
 // matchQuestions returns the questions this responder will answer, and
 // whether any of them requested a unicast reply.
 //
 // A question matches when its name is in [vhosts] (compared lowercase), its
-// class is IN or ANY, and its type is A or ANY. The caller's [dns.Question] is
-// never mutated: the QU bit is cleared on a copy, because RFC 6762 section 6.7
-// requires a legacy unicast response to repeat the question exactly as it was
-// received, and the top bit of qclass belongs to the querier (section 5.4,
+// class is IN or ANY, and its type is A or ANY. The returned questions are
+// normalised: the QU bit cleared so class comparisons and answer generation
+// see the real class. The caller's [dns.Question] values are never mutated.
+//
+// The normalised slice is what [buildResponse] uses to build answers. The
+// original slice is what a legacy unicast response echoes, because RFC 6762
+// section 6.7 requires that response to repeat the question exactly as it was
+// received, including the querier's top qclass bit (section 5.4,
 // section 18.12).
-func matchQuestions(msg *dns.Msg) (matched []dns.Question, unicast bool) {
+func matchQuestions(msg *dns.Msg) (original, normalised []dns.Question, unicast bool) {
 	for _, q := range msg.Question {
 		qname := strings.ToLower(q.Name)
 		if _, ok := vhosts[qname]; !ok {
@@ -351,20 +356,22 @@ func matchQuestions(msg *dns.Msg) (matched []dns.Question, unicast bool) {
 		if q.Qclass&0x8000 != 0 {
 			unicast = true
 		}
+
+		candidate := q
 		// Strip the QU bit on a copy so class comparison sees the real class.
-		if q.Qclass &= 0x7fff; q.Qclass != dns.ClassINET && q.Qclass != dns.ClassANY {
+		if candidate.Qclass &= 0x7fff; candidate.Qclass != dns.ClassINET && candidate.Qclass != dns.ClassANY {
 			continue
 		}
-		if q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY {
-			matched = append(matched, q)
+		if candidate.Qtype == dns.TypeA || candidate.Qtype == dns.TypeANY {
+			original = append(original, q)
+			normalised = append(normalised, candidate)
 		}
 	}
 
-	return matched, unicast
+	return original, normalised, unicast
 }
 
-
-func buildResponse(query *dns.Msg, matched []dns.Question, ip4 net.IP, legacy bool) *dns.Msg {
+func buildResponse(query *dns.Msg, original, matched []dns.Question, ip4 net.IP, legacy bool) *dns.Msg {
 	resp := new(dns.Msg)
 	resp.Response = true
 	resp.Opcode = query.Opcode
@@ -378,7 +385,9 @@ func buildResponse(query *dns.Msg, matched []dns.Question, ip4 net.IP, legacy bo
 	recordTTL := uint32(ttl)
 	if legacy {
 		resp.Id = query.Id
-		resp.Question = matched
+		// Echo the questions exactly as received (section 6.7); matched is
+		// normalised and would drop the querier's QU bit.
+		resp.Question = original
 		class = dns.ClassINET
 		recordTTL = min(recordTTL, legacyTTL)
 	}

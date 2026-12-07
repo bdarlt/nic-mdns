@@ -119,7 +119,7 @@ func TestMatchQuestions(t *testing.T) {
 
 			query := newQuery(tt.question)
 
-			matched, unicast := matchQuestions(query)
+			_, matched, unicast := matchQuestions(query)
 
 			if gotMatched := len(matched) == 1; gotMatched != tt.wantMatched {
 				t.Fatalf("matched = %v, want %v (%s)", gotMatched, tt.wantMatched, tt.citation)
@@ -165,8 +165,8 @@ func TestBuildResponse_RFC_6_7_EchoesQuestionUnmutated(t *testing.T) {
 	original := dns.Question{Name: "home.local.", Qtype: dns.TypeA, Qclass: dns.ClassINET | 0x8000}
 	query := newQuery(original)
 
-	matched, _ := matchQuestions(query)
-	resp := buildResponse(query, matched, net.ParseIP("192.168.1.10").To4(), true)
+	originalQ, matched, _ := matchQuestions(query)
+	resp := buildResponse(query, originalQ, matched, net.ParseIP("192.168.1.10").To4(), true)
 
 	packed, err := resp.Pack()
 	if err != nil {
@@ -209,7 +209,7 @@ func TestBuildResponse_RFC_18_7_RA(t *testing.T) {
 			})
 			query.RecursionDesired = true
 
-			resp := buildResponse(query, query.Question, endpoint, tt.input)
+			resp := buildResponse(query, query.Question, query.Question, endpoint, tt.input)
 
 			if resp.RecursionAvailable {
 				t.Errorf("RA = true, MUST be false (%s)", tt.citation)
