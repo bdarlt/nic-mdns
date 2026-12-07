@@ -72,7 +72,7 @@ var vhosts = map[string]struct{}{
 	"abs.local.":    {},
 	"glances.local": {},
 	"audio.local":	{},
-	"kavita.local": {}
+	"kavita.local": {},
 }
 
 // getInterfaceIPv4 returns the first IPv4 address assigned to name.
