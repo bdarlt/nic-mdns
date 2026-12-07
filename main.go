@@ -282,27 +282,7 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 			// Collect the questions this responder is authoritative for before
 			// building a response, because the two response shapes differ in ID,
 			// Question Section, class and TTL.
-			var matched []dns.Question
-			unicastRequested := false
-			for _, q := range msg.Question {
-				qname := strings.ToLower(q.Name)
-				if _, ok := vhosts[qname]; !ok {
-					slog.Debug("name not configured", "iface", ifname, "name", qname)
-					continue
-				}
-				// Top bit of Qclass requests a unicast reply (RFC 6762 section 5.4).
-				if q.Qclass&0x8000 != 0 {
-					unicastRequested = true
-				}
-				// Strip the QU bit so class comparison sees the real class.
-				q.Qclass &= 0x7fff
-				if q.Qclass != dns.ClassINET && q.Qclass != dns.ClassANY {
-					continue
-				}
-				if q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY {
-					matched = append(matched, q)
-				}
-			}
+			matched, unicastRequested := matchQuestions(msg)
 			if len(matched) == 0 {
 				continue
 			}
@@ -348,13 +328,48 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 // multicast shape, not a legacy response: section 5.4 states that unicast
 // replies follow the same packet generation rules as multicast replies,
 // including the cache-flush bit.
+// matchQuestions returns the questions this responder will answer, and
+// whether any of them requested a unicast reply.
+//
+// A question matches when its name is in [vhosts] (compared lowercase), its
+// class is IN or ANY, and its type is A or ANY. The caller's [dns.Question] is
+// never mutated: the QU bit is cleared on a copy, because RFC 6762 section 6.7
+// requires a legacy unicast response to repeat the question exactly as it was
+// received, and the top bit of qclass belongs to the querier (section 5.4,
+// section 18.12).
+func matchQuestions(msg *dns.Msg) (matched []dns.Question, unicast bool) {
+	for _, q := range msg.Question {
+		qname := strings.ToLower(q.Name)
+		if _, ok := vhosts[qname]; !ok {
+			slog.Debug("name not configured", "name", qname)
+			continue
+		}
+		// Top bit of Qclass requests a unicast reply (RFC 6762 section 5.4).
+		if q.Qclass&0x8000 != 0 {
+			unicast = true
+		}
+		// Strip the QU bit on a copy so class comparison sees the real class.
+		if q.Qclass &= 0x7fff; q.Qclass != dns.ClassINET && q.Qclass != dns.ClassANY {
+			continue
+		}
+		if q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY {
+			matched = append(matched, q)
+		}
+	}
+
+	return matched, unicast
+}
+
+
 func buildResponse(query *dns.Msg, matched []dns.Question, ip4 net.IP, legacy bool) *dns.Msg {
 	resp := new(dns.Msg)
 	resp.Response = true
 	resp.Opcode = query.Opcode
 	resp.Rcode = dns.RcodeSuccess
 	resp.Authoritative = true
-	resp.RecursionAvailable = query.RecursionDesired
+	// RFC 6762 section 18.7: the Recursion Available bit MUST be zero on
+	// transmission. It is deliberately not copied from the query, and
+	// RecursionDesired is not copied either (section 18.6).
 
 	class := uint16(dns.ClassINET | 0x8000)
 	recordTTL := uint32(ttl)
@@ -379,7 +394,6 @@ func buildResponse(query *dns.Msg, matched []dns.Question, ip4 net.IP, legacy bo
 	}
 	return resp
 }
-
 
 // main resolves [mcastAddr] and starts a [listenInterface] goroutine for each
 // interface in [ifaces]. The -log-level flag sets the minimum log severity.
