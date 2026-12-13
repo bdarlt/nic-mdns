@@ -1,0 +1,17 @@
+flowchart TD
+    router[Personal router<br/>DHCP server]
+
+    subgraph house["house-net (wired LAN)"]
+        roku[Roku]
+        epson[Epson L365]
+        iiab["Ubuntu iiab<br/>dual-homed<br/>eth0 · wlan0"]
+    end
+
+    subgraph wifi["iiab-wifi (AP, hosted by iiab)"]
+        phone[Moto Edge 30]
+    end
+
+    router -->|eth0 DHCP| iiab
+    router --> roku
+    router --> epson
+    iiab -->|wlan0 hosts AP| wifi
