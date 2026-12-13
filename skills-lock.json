@@ -111,6 +111,13 @@
       "skillPath": "skills/golang-testing/SKILL.md",
       "source": "samber/cc-skills-golang",
       "sourceType": "github"
+    },
+    "toml": {
+      "commit": "29201925e182d5319920b1dc3835dda98b915feb",
+      "computedHash": "6480c37a18c0c5b47cbe313b98ff2fabee23d2fb659129229704a700e313c0c9",
+      "skillPath": "skills/agent-ops/toml/SKILL.md",
+      "source": "jscraik/Agent-Skills",
+      "sourceType": "github"
     }
   },
   "version": 2

@@ -1,0 +1,15 @@
+schema_version: "1.0"
+skill: "toml"
+type: runbook
+purpose: Schema-safe TOML edits with validation evidence.
+triggers:
+  - TOML config creation, review, or fix.
+inputs:
+  - goal, target files, schema/key constraints
+outputs:
+  - focused TOML edits or guidance
+  - validation result and residual risk
+non_goals:
+  - unrelated rewrites
+risks:
+  - ambiguous schema ownership
