@@ -114,8 +114,8 @@ Single `package main`, driven from `main.go`:
    - Reads packets, `dns.Msg.Unpack`s them, skips `msg.Response` packets (only
      queries get answered), and re-resolves the NIC's IPv4 **per query** via
      `getInterfaceIPv4` so DHCP changes take effect without restart.
-   - Builds an authoritative `A` record reply for matching names, `Pack`s, and
-     writes it back to the sender `dst`.
+   - Builds an authoritative reply for matching names (`A` for an IPv4 query,
+     `NSEC` for an `AAAA` query), `Pack`s, and writes it back to the sender `dst`.
    - On read error: closes the socket, sleeps `2s`, breaks to reopen. On setup
      error: logs and sleeps `5s` before retrying.
 3. `getInterfaceIPv4(name)` returns the first IPv4 (via `ip.To4()`); errors if
@@ -130,11 +130,16 @@ There is **no CLI flag / env / config-file parsing**. To change behavior, edit
 - `vhosts` — a `map[string]struct{}` of **lowercase, fully-qualified** names
   **including the trailing dot** (`"home.local."`). Matching is done with
   `strings.ToLower(q.Name)`, so keys must be lowercase and end in `.`.
-- `ttl = 120` — TTL on returned `A` records.
+- `ttl = 120` — TTL on returned `A` records, and on the `NSEC` negative answer
+  that stands in for a nonexistent `AAAA` record.
 - `mcastAddr` / `mcastIP` — the mDNS group `224.0.0.251:5353`.
 
-Only `A` and `ANY` query types are answered; anything else is ignored. Other
-record types (`AAAA`, PTR, SRV) are intentionally not implemented.
+`A`, `AAAA`, and `ANY` query types are answered. The host is authoritative for
+IPv4 only, so an `AAAA` query is answered with an `NSEC` record asserting that
+no IPv6 address exists (RFC 6762 §6.1) rather than with silence; a `TypeBitMap`
+of `{dns.TypeA}` keeps it a synthesized record, because §6.1 also says such a
+record MUST NOT have the `NSEC` bit set. `ANY` returns both records (§6.5).
+Other record types (`PTR`, `SRV`) are intentionally not implemented.
 
 ## Conventions
 

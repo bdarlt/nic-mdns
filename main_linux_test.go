@@ -3,7 +3,9 @@
 package main
 
 import (
+	"fmt"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -88,9 +90,31 @@ func TestMatchQuestions(t *testing.T) {
 			wantClass:   dns.ClassINET,
 		},
 		{
-			name:        "AAAA query is not answered",
+			name:        "AAAA query for a configured name matches",
 			citation:    citeName,
 			question:    dns.Question{Name: "home.local.", Qtype: dns.TypeAAAA, Qclass: dns.ClassINET},
+			wantMatched: true,
+			wantClass:   dns.ClassINET,
+		},
+		{
+			name:        "AAAA name comparison is case insensitive",
+			citation:    citeName,
+			question:    dns.Question{Name: "HOME.local.", Qtype: dns.TypeAAAA, Qclass: dns.ClassINET},
+			wantMatched: true,
+			wantClass:   dns.ClassINET,
+		},
+		{
+			name:        "AAAA QU question requests unicast",
+			citation:    citeQU,
+			question:    dns.Question{Name: "home.local.", Qtype: dns.TypeAAAA, Qclass: dns.ClassINET | 0x8000},
+			wantMatched: true,
+			wantUnicast: true,
+			wantClass:   dns.ClassINET,
+		},
+		{
+			name:        "AAAA query for an unconfigured name is ignored",
+			citation:    citeName,
+			question:    dns.Question{Name: "other.local.", Qtype: dns.TypeAAAA, Qclass: dns.ClassINET},
 			wantMatched: false,
 		},
 		{
@@ -225,5 +249,178 @@ func newQuery(questions ...dns.Question) *dns.Msg {
 			Id: dns.Id(),
 		},
 		Question: questions,
+	}
+}
+
+// wantRecord is the shape one answer must have in a [buildResponse] reply.
+type wantRecord struct {
+	rrtype     uint16
+	ttl        uint32
+	cacheFlush bool
+}
+
+// TestBuildResponse_Answers covers the record set [buildResponse] emits for
+// each question type, in both response shapes.
+//
+// An IPv4-only responder is authoritative for the name, so RFC 6762 §6.1
+// requires it to answer an AAAA query with an NSEC record asserting that no
+// AAAA record exists. The bitmap must carry only A, because §6.1 also says a
+// synthesized NSEC record MUST NOT have the NSEC bit set. An ANY query must
+// return every record the name has (§6.5), which is the same A plus NSEC pair.
+func TestBuildResponse_Answers(t *testing.T) {
+	const (
+		citeNegative = "RFC 6762 §6.1: a responder MUST respond asserting the nonexistence of that record using a DNS NSEC record"
+		citeNoNSEC   = "RFC 6762 §6.1: Multicast DNS NSEC records MUST NOT have the NSEC bit set in the Type Bit Map"
+		citeANY      = "RFC 6762 §6.5: a Multicast DNS responder MUST respond with *ALL* of its records that match the query"
+		citeFlush    = "RFC 6762 §10.2: the cache-flush bit MUST NOT be set in any resource records in a legacy unicast response"
+	)
+
+	tests := []struct {
+		name     string
+		citation string
+		qtype    uint16
+		legacy   bool
+		// want is the ordered record set the reply must carry.
+		want []wantRecord
+	}{
+		{
+			name:     "A query returns only the A record, multicast shape",
+			citation: citeANY,
+			qtype:    dns.TypeA,
+			legacy:   false,
+			want:     []wantRecord{{dns.TypeA, ttl, true}},
+		},
+		{
+			name:     "A query returns only the A record, legacy shape",
+			citation: citeFlush,
+			qtype:    dns.TypeA,
+			legacy:   true,
+			want:     []wantRecord{{dns.TypeA, legacyTTL, false}},
+		},
+		{
+			name:     "AAAA query returns an NSEC record, multicast shape",
+			citation: citeNegative,
+			qtype:    dns.TypeAAAA,
+			legacy:   false,
+			want:     []wantRecord{{dns.TypeNSEC, ttl, true}},
+		},
+		{
+			name:     "AAAA query returns an NSEC record, legacy shape",
+			citation: citeFlush,
+			qtype:    dns.TypeAAAA,
+			legacy:   true,
+			want:     []wantRecord{{dns.TypeNSEC, legacyTTL, false}},
+		},
+		{
+			name:     "ANY query returns every record the name has",
+			citation: citeANY,
+			qtype:    dns.TypeANY,
+			legacy:   false,
+			want:     []wantRecord{{dns.TypeA, ttl, true}, {dns.TypeNSEC, ttl, true}},
+		},
+		{
+			name:     "ANY query returns every record, legacy shape",
+			citation: citeANY,
+			qtype:    dns.TypeANY,
+			legacy:   true,
+			want:     []wantRecord{{dns.TypeA, legacyTTL, false}, {dns.TypeNSEC, legacyTTL, false}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireCitation(t, tt.citation)
+
+			question := dns.Question{Name: "home.local.", Qtype: tt.qtype, Qclass: dns.ClassINET}
+			query := newQuery(question)
+			original, matched, _ := matchQuestions(query)
+			if len(matched) != 1 {
+				t.Fatalf("matched %d questions, want 1", len(matched))
+			}
+
+			resp := buildResponse(query, original, matched, net.ParseIP("192.168.1.10").To4(), tt.legacy)
+
+			packed, err := resp.Pack()
+			if err != nil {
+				t.Fatalf("pack response: %v", err)
+			}
+
+			decoded := new(dns.Msg)
+			if err := decoded.Unpack(packed); err != nil {
+				t.Fatalf("unpack response: %v", err)
+			}
+
+			if len(decoded.Answer) != len(tt.want) {
+				t.Fatalf("answer count = %d, want %d: %v (%s)",
+					len(decoded.Answer), len(tt.want), decoded.Answer, tt.citation)
+			}
+
+			for i, want := range tt.want {
+				rr := decoded.Answer[i]
+				if got := rr.Header().Rrtype; got != want.rrtype {
+					t.Errorf("answer[%d] type = %d, want %d (%s)", i, got, want.rrtype, tt.citation)
+				}
+				if got := rr.Header().Ttl; got != want.ttl {
+					t.Errorf("answer[%d] TTL = %d, want %d", i, got, want.ttl)
+				}
+				if got := rr.Header().Class&0x8000 != 0; got != want.cacheFlush {
+					t.Errorf("answer[%d] cache-flush = %v, want %v (%s)", i, got, want.cacheFlush, tt.citation)
+				}
+				if got := rr.Header().Name; got != "home.local." {
+					t.Errorf("answer[%d] name = %q, want home.local.", i, got)
+				}
+
+				nsec, ok := rr.(*dns.NSEC)
+				if !ok {
+					if rr.Header().Rrtype == dns.TypeNSEC {
+						t.Errorf("answer[%d] decoded as %T, want *dns.NSEC", i, rr)
+					}
+					continue
+				}
+
+				// A record for home.local. and nothing else: no AAAA, and no
+				// NSEC bit either (that bit distinguishes a synthesized record).
+				if len(nsec.TypeBitMap) != 1 || nsec.TypeBitMap[0] != dns.TypeA {
+					t.Errorf("answer[%d] TypeBitMap = %v, want [%d] (%s)",
+						i, nsec.TypeBitMap, dns.TypeA, citeNoNSEC)
+				}
+				if got := nsec.NextDomain; got != "home.local." {
+					t.Errorf("answer[%d] NSEC NextDomain = %q, want home.local.", i, got)
+				}
+			}
+		})
+	}
+}
+
+// TestVhostsMatch guards the [vhosts] keys themselves.
+//
+// [matchQuestions] compares against the name [dns.Msg.Unpack] produces, which
+// always ends in a dot. A key that omits the trailing dot can therefore never
+// be matched, so every key is queried here for A, AAAA, and mixed case rather
+// than trusting that the map was typed correctly.
+func TestVhostsMatch(t *testing.T) {
+	if len(vhosts) == 0 {
+		t.Fatal("vhosts is empty")
+	}
+
+	for name := range vhosts {
+		if !strings.HasSuffix(name, ".") || strings.ToLower(name) != name {
+			t.Errorf("vhosts key %q is not a lowercase FQDN with a trailing dot", name)
+		}
+
+		for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeANY} {
+			for _, spelling := range []string{name, strings.ToUpper(name)} {
+				t.Run(fmt.Sprintf("%s/%s/%s", name, dns.TypeToString[qtype], spelling), func(t *testing.T) {
+					query := newQuery(dns.Question{Name: spelling, Qtype: qtype, Qclass: dns.ClassINET})
+
+					_, matched, _ := matchQuestions(query)
+
+					if len(matched) != 1 {
+						t.Fatalf("%q type %d matched %d questions, want 1",
+							spelling, qtype, len(matched))
+					}
+				})
+			}
+		}
 	}
 }

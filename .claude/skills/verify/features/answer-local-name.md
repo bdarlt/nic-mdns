@@ -10,7 +10,11 @@ asker's resolver accepts without further work.
   the query ID and question echoed and the TTL capped at `legacyTTL`.
 - `answer-case` the name comparison is lowercased, so `HOME.local.` matches
   `home.local.`.
-- `answer-any` an ANY query for a published name is answered with an A record.
+- `answer-any` an ANY query for a published name is answered with an A record
+  and an NSEC record.
+- `answer-aaaa-nsec` an AAAA query is answered at once with an NSEC record
+  whose Type Bit Map holds only A, so a resolver waiting on IPv6 does not
+  time out. See `docs/adl/017-nsec-negative-aaaa.md`.
 - `answer-multicast` a query from port 5353 is answered in the multicast shape,
   ID 0 and no question section.
 
@@ -40,12 +44,18 @@ Preconditions:
   `bash .claude/skills/verify/scripts/lab.sh query HOME.local`. The same single
   answer comes back.
 - **ANY query.** Run
-  `bash .claude/skills/verify/scripts/lab.sh query books.local ANY`. The same
-  single A answer comes back, with the question echoed as type 255.
+  `bash .claude/skills/verify/scripts/lab.sh query books.local ANY`. Two answers
+  come back in `[A, NSEC]` order, question echoed as type 255.
+- **AAAA query.** Run
+  `bash .claude/skills/verify/scripts/lab.sh query home.local AAAA`. Exit is `0`
+  and the JSON holds exactly one answer with `"type": 47`,
+  `"type_bit_map": [1]`, `"next_domain": "home.local."`, `"class": 1`,
+  `"cache_flush": false`, `"ttl": 10`, no `"a"` field, and no answer of type
+  28. `"question"` holds `home.local. type=28 class=0x0001`.
 - **Every published name answers.** Loop over the keys of `vhosts` and query each
-  one. Read the keys from source, do not retype them by hand:
-  `sed -n '/^var vhosts/,/^}/p' main.go`. Each key must return exit 0. Names whose
-  key lacks the trailing dot, such as `glances.local`, do not answer.
+  one at A and AAAA. Read the keys from source, do not retype them by hand:
+  `sed -n '/^var vhosts/,/^}/p' main.go`. Every key must return exit 0 for both
+  types. `TestVhostsMatch` also pins this in the unit suite.
 - **Corroborate in the log.** Run `bash .claude/skills/verify/scripts/lab.sh logs`.
   The log holds a `query received` line for the name and a `unicast reply` line
   naming the same answer address.
@@ -62,6 +72,11 @@ Preconditions:
   path is a conformance failure, not a pass.
 - `cache_flush` must be false here. The bit is only set for full mDNS
   participants.
+- The AAAA reply carrying an NSEC is a pass, not a miss. An IPv4-only responder
+  is authoritative for the name, so RFC 6762 section 6.1 requires the negative
+  answer; silence is what makes an Android resolver wait and the first page load
+  fail. `type_bit_map` must be `[1]` alone: section 6.1 also says a synthesized
+  NSEC record MUST NOT have the NSEC bit set.
 - `"reply_source"` is the address the reply came from, port 5353, which is how
   you tell the responder answered rather than some other host on the link.
 - Headless. There is no browser and no CLI to click; the drive is the query.

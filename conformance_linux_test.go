@@ -28,7 +28,11 @@ type conformanceCase[T any] struct {
 var citationIndex = []string{
 	"RFC 6762 §3: a responder answers only for names it is authoritative for",
 	"RFC 6762 §5.4: the top bit of qclass indicates the querier will accept a unicast reply",
+	"RFC 6762 §6.1: a responder MUST respond asserting the nonexistence of that record using a DNS NSEC record",
+	"RFC 6762 §6.1: Multicast DNS NSEC records MUST NOT have the NSEC bit set in the Type Bit Map",
+	"RFC 6762 §6.5: a Multicast DNS responder MUST respond with *ALL* of its records that match the query",
 	"RFC 6762 §6.7: a legacy unicast response MUST repeat the query ID and the question given in the query message",
+	"RFC 6762 §10.2: the cache-flush bit MUST NOT be set in any resource records in a legacy unicast response",
 	"RFC 6762 §18.7: the Recursion Available bit MUST be zero on transmission",
 	"RFC 6762 §18.12: the top bit of the qclass field in a query indicates unicast responses are preferred",
 }

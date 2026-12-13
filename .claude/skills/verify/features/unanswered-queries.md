@@ -3,12 +3,12 @@
 The responder stays quiet when it should. A query for a name it does not publish,
 a record type it does not serve, or a packet that is a response gets no reply, so
 the link is not polluted with wrong answers.
-
 ## Sub-features
 
 - `ignore-unpublished` a query for a name outside `vhosts` gets no reply.
-- `ignore-other-types` AAAA, SRV, and PTR queries get no reply, even for a
-  published name.
+- `ignore-other-types` SRV and PTR queries get no reply, even for a published
+  name. AAAA is no longer in this list: it is answered with an NSEC negative
+  record, see [`answer-local-name.md`](./answer-local-name.md).
 - `ignore-responses` an incoming packet with the response bit set is ignored.
 - `ignore-malformed` an undecodable packet is dropped without a reply or a crash.
 
@@ -29,10 +29,11 @@ Preconditions:
   `bash .claude/skills/verify/scripts/lab.sh query other.local`, then
   `echo "exit $?"`. Exit is `3` and the JSON-free output says
   `no reply within 3s`. The log gains a `name not configured` line.
-- **Unsupported type.** `mdnsq` only sends A and ANY by design, so send an AAAA
-  query another way, for example `avahi-resolve -6 -n home.local` inside the
-  container. No reply arrives, and the log holds `query received` for
-  `type=AAAA` with no `unicast reply` after it.
+- **Unsupported type.** `mdnsq` sends A, AAAA, NSEC and ANY only, so send an
+  SRV query another way, for example
+  `avahi-browse -t _http._tcp` inside the container. No reply arrives for a
+  published name at type SRV, and the log holds `query received` for
+  `type=SRV` with no `unicast reply` after it.
 - **Response ignored.** A second responder must not answer the first. Start a
   second copy in the same container with `nic-mdns -log-level=debug` on an
   interface the first does not serve, and confirm the first logs
@@ -54,8 +55,8 @@ Preconditions:
 - `other.local` may genuinely be answered by some other host on the network. Check
   `reply_source`. A reply from anywhere other than this container is not a
   failure of this responder.
-- The name match is exact against `vhosts`. `glances.local` has no trailing dot
-  in the map and so never matches a well-formed query. That is a known
-  configuration defect, not a behaviour to preserve.
+- The name match is exact against `vhosts`. Every key there is a lowercase FQDN
+  with a trailing dot, and `TestVhostsMatch` fails the build if one is not, so a
+  published name that does not answer points at the matching code, not the map.
 - Success for the malformed case means the process is still alive. Check
   `lab.sh doctor`, not only the absence of an error in the sender.

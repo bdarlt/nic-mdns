@@ -12,7 +12,7 @@
 //
 // Usage:
 //
-//	mdnsq -name home.local -iface eth0 -qtype A -timeout 3s
+//	mdnsq -name home.local -iface eth0 -qtype AAAA -timeout 3s
 package main
 
 import (
@@ -30,6 +30,8 @@ import (
 
 const (
 	typeA    uint16 = 1
+	typeAAAA uint16 = 28
+	typeNSEC uint16 = 47
 	typeANY  uint16 = 255
 	classIN  uint16 = 1
 	classANY uint16 = 255
@@ -55,18 +57,23 @@ type report struct {
 }
 
 type answer struct {
-	Name        string `json:"name"`
-	Type        uint16 `json:"type"`
-	Class       uint16 `json:"class"`
-	CacheFlush  bool   `json:"cache_flush"`
-	TTL         uint32 `json:"ttl"`
-	A           string `json:"a,omitempty"`
-	RawResponse string `json:"raw_hex"`
+	Name       string `json:"name"`
+	Type       uint16 `json:"type"`
+	Class      uint16 `json:"class"`
+	CacheFlush bool   `json:"cache_flush"`
+	TTL        uint32 `json:"ttl"`
+	A          string `json:"a,omitempty"`
+	// NextDomain and TypeBitMap are decoded from an NSEC record's rdata. A
+	// synthesized mDNS NSEC (RFC 6762 section 6.1) repeats its own name in
+	// NextDomain and lists the record types that do exist for the name.
+	NextDomain  string   `json:"next_domain,omitempty"`
+	TypeBitMap  []uint16 `json:"type_bit_map,omitempty"`
+	RawResponse string   `json:"raw_hex"`
 }
 
 func main() {
 	name := flag.String("name", "home.local.", "question name")
-	qtype := flag.String("qtype", "A", "question type: A or ANY")
+	qtype := flag.String("qtype", "A", "question type: A, AAAA, NSEC or ANY")
 	iface := flag.String("iface", "", "bind to this interface by index, as SO_BINDTODEVICE does")
 	timeout := flag.Duration("timeout", 3*time.Second, "how long to wait for a reply")
 	qu := flag.Bool("qu", false, "set the unicast-response bit on qclass")
@@ -88,10 +95,14 @@ func run(name, qtype, iface string, ifindex int, qu bool, timeout time.Duration)
 	switch strings.ToUpper(qtype) {
 	case "A":
 		qt = typeA
+	case "AAAA":
+		qt = typeAAAA
+	case "NSEC":
+		qt = typeNSEC
 	case "ANY":
 		qt = typeANY
 	default:
-		return 2, fmt.Errorf("unsupported -qtype %q, use A or ANY", qtype)
+		return 2, fmt.Errorf("unsupported -qtype %q, use A, AAAA, NSEC or ANY", qtype)
 	}
 	if iface != "" && ifindex == 0 {
 		ifi, err := net.InterfaceByName(iface)
@@ -232,6 +243,14 @@ func parse(msg []byte) (*report, error) {
 		if rt == typeA && rdlen == 4 {
 			a.A = net.IP(msg[next : next+4]).String()
 		}
+		if rt == typeNSEC {
+			nextDomain, bitmapOff, err := readName(msg, next)
+			if err != nil {
+				return nil, err
+			}
+			a.NextDomain = nextDomain
+			a.TypeBitMap = decodeTypeBitMap(msg[bitmapOff : next+rdlen])
+		}
 		rep.Answers = append(rep.Answers, a)
 		off = next + rdlen
 	}
@@ -266,4 +285,33 @@ func readName(msg []byte, off int) (string, int, error) {
 			off += 1 + l
 		}
 	}
+}
+
+// decodeTypeBitMap turns the NSEC rdata that follows 'Next Domain Name' into
+// record type numbers.
+//
+// The field is a sequence of blocks, each a window number, a length, and that
+// many bitmap bytes; bit n of the block stands for type window*256+n. RFC 6762
+// section 6.1 keeps a synthesized mDNS NSEC to window zero, but a block walk
+// costs nothing and decodes what avahi emits too, so verification can compare
+// this responder against an independent implementation.
+func decodeTypeBitMap(rdata []byte) []uint16 {
+	var types []uint16
+	for off := 0; off+2 <= len(rdata); {
+		window := uint16(rdata[off])
+		length := int(rdata[off+1])
+		off += 2
+		if length == 0 || off+length > len(rdata) {
+			return types
+		}
+		for i, bits := range rdata[off : off+length] {
+			for bit := range 8 {
+				if bits&(0x80>>bit) != 0 {
+					types = append(types, window*256+uint16(i*8+bit))
+				}
+			}
+		}
+		off += length
+	}
+	return types
 }

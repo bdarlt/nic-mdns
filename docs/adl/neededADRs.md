@@ -31,6 +31,7 @@ numbered file here.
 | [ADR-014](014-no-bounds-check.md) | Do not bounds-check what the runtime already enforces | Accepted | Nygard |
 | [ADR-015](015-msg-trunc.md) | Check `MSG_TRUNC`, drop oversized datagrams loudly | Accepted | Nygard |
 | [ADR-016](016-response-shape.md) | Two response shapes, chosen by source port | Accepted | MADR |
+| [ADR-017](017-nsec-negative-aaaa.md) | Answer AAAA queries with an NSEC negative answer | Accepted | MADR |
 
 ## Reference material
 

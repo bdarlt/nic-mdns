@@ -10,8 +10,10 @@
 //   - Queries arriving on wlan0 are answered with wlan0's IPv4 address (such as 192.168.65.1).
 //   - Queries arriving on eth0 are answered with eth0's current IPv4 address (such as 192.168.1.X).
 //
-// Only A and ANY queries for names in [vhosts] are answered; other queries and
-// response packets are ignored.
+// A, AAAA, and ANY queries for names in [vhosts] are answered; other queries
+// and response packets are ignored. The host is authoritative for IPv4 only, so
+// an AAAA query is answered with an NSEC record asserting that no IPv6 address
+// exists rather than with silence.
 package main
 
 import (
@@ -62,17 +64,17 @@ var logLevel = new(slog.LevelVar)
 // vhosts defines the lowercase fully-qualified .local hostnames (including a
 // trailing dot) answered by this responder.
 var vhosts = map[string]struct{}{
-	"home.local.":   {},
-	"status.local.": {},
-	"admin.local.":  {},
-	"kiwix.local.":  {},
-	"git.local.":    {},
-	"books.local.":  {},
-	"book.local.":   {},
-	"abs.local.":    {},
-	"glances.local": {},
-	"audio.local":   {},
-	"kavita.local":  {},
+	"home.local.":    {},
+	"status.local.":  {},
+	"admin.local.":   {},
+	"kiwix.local.":   {},
+	"git.local.":     {},
+	"books.local.":   {},
+	"book.local.":    {},
+	"abs.local.":     {},
+	"glances.local.": {},
+	"audio.local.":   {},
+	"kavita.local.":  {},
 }
 
 // getInterfaceIPv4 returns the first IPv4 address assigned to name.
@@ -318,26 +320,12 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 	}
 }
 
-// buildResponse builds the reply for the matched questions.
-//
-// It produces one of the two shapes RFC 6762 requires:
-//
-//   - multicast shape: ID 0, no Question Section (section 18.1, section 6),
-//     cache-flush bit set (section 10.2), TTL [ttl].
-//   - legacy unicast shape: repeats the query ID and questions, clears the
-//     cache-flush bit, and caps the TTL at 10 seconds (section 6.7).
-//
-// A QU question from a full mDNS participant is a unicast delivery of the
-// multicast shape, not a legacy response: section 5.4 states that unicast
-// replies follow the same packet generation rules as multicast replies,
-// including the cache-flush bit.
-
 // matchQuestions returns the questions this responder will answer, and
 // whether any of them requested a unicast reply.
 //
 // A question matches when its name is in [vhosts] (compared lowercase), its
-// class is IN or ANY, and its type is A or ANY. The returned questions are
-// normalised: the QU bit cleared so class comparisons and answer generation
+// class is IN or ANY, and its type is A, AAAA, or ANY. The returned questions
+// are normalised: the QU bit cleared so class comparisons and answer generation
 // see the real class. The caller's [dns.Question] values are never mutated.
 //
 // The normalised slice is what [buildResponse] uses to build answers. The
@@ -362,7 +350,8 @@ func matchQuestions(msg *dns.Msg) (original, normalised []dns.Question, unicast 
 		if candidate.Qclass &= 0x7fff; candidate.Qclass != dns.ClassINET && candidate.Qclass != dns.ClassANY {
 			continue
 		}
-		if candidate.Qtype == dns.TypeA || candidate.Qtype == dns.TypeANY {
+		if candidate.Qtype == dns.TypeA || candidate.Qtype == dns.TypeAAAA ||
+			candidate.Qtype == dns.TypeANY {
 			original = append(original, q)
 			normalised = append(normalised, candidate)
 		}
@@ -371,6 +360,23 @@ func matchQuestions(msg *dns.Msg) (original, normalised []dns.Question, unicast 
 	return original, normalised, unicast
 }
 
+// buildResponse builds the reply for the matched questions.
+//
+// It produces one of the two shapes RFC 6762 requires:
+//
+//   - multicast shape: ID 0, no Question Section (section 18.1, section 6),
+//     cache-flush bit set (section 10.2), TTL [ttl].
+//   - legacy unicast shape: repeats the query ID and questions, clears the
+//     cache-flush bit, and caps the TTL at 10 seconds (section 6.7).
+//
+// A QU question from a full mDNS participant is a unicast delivery of the
+// multicast shape, not a legacy response: section 5.4 states that unicast
+// replies follow the same packet generation rules as multicast replies,
+// including the cache-flush bit.
+//
+// Each matched question contributes the records the name actually has: an A
+// record for an A or ANY question, and an NSEC negative answer for an AAAA or
+// ANY question (see [nsecNoIPv6]).
 func buildResponse(query *dns.Msg, original, matched []dns.Question, ip4 net.IP, legacy bool) *dns.Msg {
 	resp := new(dns.Msg)
 	resp.Response = true
@@ -393,18 +399,50 @@ func buildResponse(query *dns.Msg, original, matched []dns.Question, ip4 net.IP,
 	}
 	// Multicast shape: ID 0 and no Question Section.
 
+	// An A question yields one record; an AAAA question yields one NSEC and an
+	// ANY question yields both (section 6.5: MUST respond with *ALL* of its
+	// records that match the query). One slot per question covers the A and
+	// AAAA cases; the ANY case grows by one.
+	resp.Answer = make([]dns.RR, 0, len(matched))
 	for _, q := range matched {
-		resp.Answer = append(resp.Answer, &dns.A{
-			Hdr: dns.RR_Header{
-				Name:   q.Name,
-				Rrtype: dns.TypeA,
-				Class:  class,
-				Ttl:    recordTTL,
-			},
-			A: ip4.To4(),
-		})
+		if q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY {
+			resp.Answer = append(resp.Answer, &dns.A{
+				Hdr: dns.RR_Header{
+					Name:   q.Name,
+					Rrtype: dns.TypeA,
+					Class:  class,
+					Ttl:    recordTTL,
+				},
+				A: ip4.To4(),
+			})
+		}
+		if q.Qtype == dns.TypeAAAA || q.Qtype == dns.TypeANY {
+			resp.Answer = append(resp.Answer, nsecNoIPv6(q.Name, class, recordTTL))
+		}
 	}
 	return resp
+}
+
+// nsecNoIPv6 builds the negative answer RFC 6762 section 6.1 requires for a
+// name that has an address record for IPv4 but none for IPv6.
+//
+// The Type Bit Map lists A and nothing else. Section 6.1 also says a
+// synthesized Multicast DNS NSEC record MUST NOT have the NSEC bit set in the
+// Type Bit Map, which is how a querier tells it from a conventional signed
+// NSEC record. The Next Domain Name field repeats the record's own name, the
+// restricted form section 6.1 describes, and the TTL is the caller's so the
+// negative cache lifetime matches the address record it stands in for.
+func nsecNoIPv6(name string, class uint16, recordTTL uint32) *dns.NSEC {
+	return &dns.NSEC{
+		Hdr: dns.RR_Header{
+			Name:   name,
+			Rrtype: dns.TypeNSEC,
+			Class:  class,
+			Ttl:    recordTTL,
+		},
+		NextDomain: name,
+		TypeBitMap: []uint16{dns.TypeA},
+	}
 }
 
 // main resolves [mcastAddr] and starts a [listenInterface] goroutine for each

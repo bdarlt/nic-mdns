@@ -79,14 +79,28 @@ Run with `-log-level=debug`. A correct exchange looks like:
 ```
 level=DEBUG msg="query received"  iface=wlan0 from=192.168.65.1:5353 name=home.local. type=A class=1
 level=DEBUG msg="multicast reply" iface=wlan0 to=224.0.0.251:5353 answer=192.168.65.1 answers=1
+level=DEBUG msg="query received"  iface=wlan0 from=192.168.65.1:5353 name=home.local. type=AAAA class=1
+level=DEBUG msg="multicast reply" iface=wlan0 to=224.0.0.251:5353 answer=192.168.65.1 answers=1
 ```
 
-Note that `avahi-resolve` sends **both A and AAAA** queries. An IPv4-only
-responder answers the A and stays silent on the AAAA, which is correct behavior
-(RFC 6762 §6: a responder with no matching record answers nothing). Seeing only
-`answers=1` is expected, not a bug.
+The `answer=` field is the IPv4 address regardless of question type, so an
+AAAA exchange still logs it. What tells the two replies apart is the `type=` on
+the `query received` line before it.
+
+Note that `avahi-resolve` sends **both A and AAAA** queries. The responder
+answers both: the A with the interface address, and the AAAA with an `NSEC`
+record asserting that no IPv6 address exists for the name (RFC 6762 §6.1). Two
+replies are therefore expected, and `answers=1` on each is a pass.
+
+Answering the AAAA matters. An Android 12 resolver sends A and AAAA at the same
+time and waits for both before it hands addresses to the browser's Happy
+Eyeballs stack. A responder that stays silent on the AAAA makes it block until
+the IPv6 query times out, and Firefox's first navigation to the `.local` name
+fails. The `NSEC` negative answer keeps that empty bitmap in a synthesized
+record: its `TypeBitMap` is `{A}` only, because §6.1 also says such a record
+MUST NOT have the `NSEC` bit set.
 
 A `name not configured` line means the query reached the responder but the name is
-not in `vhosts` — check for a trailing-dot mismatch and confirm the key is
-lowercase.
+not in `vhosts` — check that the key is lowercase and ends with a trailing dot,
+which `TestVhostsMatch` enforces.
 
