@@ -37,3 +37,6 @@ go.work.sum
 .dolt/
 *.db
 .beads-credential-key
+
+# Verification runs: scratch state and evidence (the evidence is local proof, not source)
+.verify/
