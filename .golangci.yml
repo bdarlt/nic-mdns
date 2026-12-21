@@ -12,7 +12,6 @@ linters:
     - gocognit # flags overly complex DNS packet parsing/compression logic
     - gosec # critical for binary parsing (e.g., G115 integer overflow checks)
     - govet # includes Go 1.27's updated modernizers and stdversion checks
-    - ifaceassert # catches impossible type assertions in DNS record type switches
     - modernize # suggests modern Go idioms (introduced in v2.6.0)
     - nilnil # prevents returning (nil, nil) on invalid or ignored mDNS packets
     - noctx # finds HTTP calls without context; complements contextcheck
