@@ -46,7 +46,7 @@ Every fix driven by RFC 6762:
 
 ## Conventions
 
-- Doc comments use Go doc links (`[mcastAddr]`); logging is the standard `log`
+- Doc comments use Go doc links (`[mcastAddr]`); logging is the standard `log/slog`
   package with a `[ifname]` prefix; errors wrap with
   `fmt.Errorf("...: %w", err)`. Formatting: `task fmt`.
 - Deployment and ops gotchas: `docs/gotchas.md`.
