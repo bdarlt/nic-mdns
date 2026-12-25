@@ -104,7 +104,15 @@ Every fix driven by RFC 6762 follows this, without exception:
 ## Issue tracking
 
 This project uses **bd (beads)** for all task tracking; run `bd prime` for the
-session-close protocol.
+session-close protocol. GitHub issues are the external backlog and are read
+with `gh` (`gh issue list`, `gh issue view N`); `gh` is authenticated on this
+host. Do not ask for an issue to be pasted into a file, and do not copy an
+issue body into the repo; read it from the tracker.
+
+| Rule | Enforced by |
+|---|---|
+| Issue lives in the tracker, never a local copy | this section |
+| Read an issue with `gh issue view N` | `gh` auth on the host; no check |
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:7510c1e2 -->
 <!-- (keep the generated beads block exactly as it is today) -->
