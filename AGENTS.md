@@ -38,9 +38,14 @@ It answers `.local` hostname queries on a **per-NIC basis**: a query arriving on
 ```sh
 GOOS=linux GOARCH=amd64 go build ./...   # primary compile check on this repo
 GOOS=linux GOARCH=amd64 go vet ./...     # vet for the real target
-golangci-lint run                        # config is .golangci.yml (v2 format)
-golangci-lint fmt                        # gofumpt + goimports formatters
+GOOS=linux GOARCH=amd64 golangci-lint run  # lint for the real target
+GOOS=linux GOARCH=amd64 golangci-lint fmt  # gofumpt + goimports formatters
 ```
+
+**`GOOS=linux` is not optional for `golangci-lint`.** Without it the run
+typechecks the Windows target, where every `unix.*` symbol is undefined; the
+linter then reports a typecheck error and still prints `0 issues`, which reads
+as a pass. Never take a bare `golangci-lint run` as evidence.
 
 - `.golangci.yml` uses the **golangci-lint v2** schema (`version: "2"`). Notable
   enabled linters and why they matter here:

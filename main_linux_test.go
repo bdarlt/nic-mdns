@@ -244,12 +244,10 @@ func TestBuildResponse_RFC_18_7_RA(t *testing.T) {
 
 // newQuery builds a multicast query carrying the given questions.
 func newQuery(questions ...dns.Question) *dns.Msg {
-	return &dns.Msg{
-		MsgHdr: dns.MsgHdr{
-			Id: dns.Id(),
-		},
-		Question: questions,
-	}
+	query := new(dns.Msg)
+	query.Id = dns.Id()
+	query.Question = questions
+	return query
 }
 
 // wantRecord is the shape one answer must have in a [buildResponse] reply.

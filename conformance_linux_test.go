@@ -5,8 +5,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"go.uber.org/goleak"
 )
 
 // conformanceCase is one row of a conformance test table.
@@ -19,6 +23,29 @@ type conformanceCase[T any] struct {
 	name     string
 	citation string
 	input    T
+}
+
+// TestMain runs the whole package's tests, then checks the conformance index
+// once and fails the run if it does not meet the harness contract.
+//
+// m.Run first, because [checkCitations] validates only the static index. A
+// citation a table actually uses is checked by [requireCitation] inside the
+// case that uses it, which is where a wrong citation is most readable.
+func TestMain(m *testing.M) {
+	code := m.Run()
+
+	var err error
+	if code == 0 {
+		err = checkCitations()
+	}
+
+	goleak.VerifyTestMain(m)
+
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(code)
 }
 
 // citationIndex lists every RFC 6762 clause this package claims to enforce.
@@ -69,10 +96,8 @@ func requireCitation(t *testing.T, citation string) {
 		t.Fatalf("case is not cited to an RFC section: %q", citation)
 	}
 
-	for _, indexed := range citationIndex {
-		if indexed == citation {
-			return
-		}
+	if slices.Contains(citationIndex, citation) {
+		return
 	}
 
 	t.Fatalf("case cites a clause absent from citationIndex: %q", citation)
