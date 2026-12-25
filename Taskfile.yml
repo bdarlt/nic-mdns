@@ -1,0 +1,59 @@
+version: "3"
+
+env:
+  GOOS: linux
+  GOARCH: amd64
+
+tasks:
+  build:
+    desc: Cross-build for Linux (the "it compiles" check on this repo)
+    cmds:
+      - GOOS=linux GOARCH=amd64 go build ./...
+
+  vet:
+    desc: go vet against the real (Linux) target
+    cmds:
+      - GOOS=linux GOARCH=amd64 go vet ./...
+
+  lint:
+    desc: golangci-lint (v2 config in .golangci.yml)
+    cmds:
+      - golangci-lint run
+
+  fmt:
+    desc: gofumpt + goimports via golangci-lint
+    cmds:
+      - golangci-lint fmt
+
+  fmt-check:
+    desc: Fail if formatting is off (for CI)
+    cmds:
+      - golangci-lint fmt --diff
+
+  hygiene:
+    desc: Fail on repo junk (uncompiled .nogo drafts, stray root binary)
+    cmds:
+      - |
+        if ls *.nogo >/dev/null 2>&1; then echo "ERROR: .nogo files in repo root"; exit 1; fi
+        if [ -f nic-mdns ]; then echo "ERROR: build artifact 'nic-mdns' in repo root"; exit 1; fi
+
+  test:
+    desc: Full suite with race detector in a Linux container (works from Windows)
+    preconditions:
+      - sh: command -v podman
+        msg: "podman not found. Install it and run `podman machine start` first."
+    cmds:
+      # Source dir is mounted read-only (go test rewrites go.mod), so copy to /work first.
+      - |
+        podman run --rm -v "$PWD":/src:ro \
+          docker.io/library/golang:1.27-alpine \
+          sh -c 'apk add -q --no-cache gcc musl-dev; mkdir -p /work && cp -r /src/. /work/ \
+                 && rm -f /work/nic-mdns && cd /work && CGO_ENABLED=1 go test -race ./...'
+    sources:
+      - "**/*.go"
+      - go.mod
+      - go.sum
+
+  check:
+    desc: Run everything an agent must pass before touching main.go
+    deps: [build, vet, lint, hygiene]

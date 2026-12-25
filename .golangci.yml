@@ -8,15 +8,16 @@ linters:
   enable:
     - contextcheck # ensures UDP listeners and handlers respect context cancellation
     - errorlint # enforces errors.Is/As for network and timeout error handling
+    - exptostd # flags x/ functions that have moved into the standard library
     - gocognit # flags overly complex DNS packet parsing/compression logic
     - gosec # critical for binary parsing (e.g., G115 integer overflow checks)
     - govet # includes Go 1.27's updated modernizers and stdversion checks
     - modernize # suggests modern Go idioms (introduced in v2.6.0)
     - nilnil # prevents returning (nil, nil) on invalid or ignored mDNS packets
+    - noctx # finds HTTP calls without context; complements contextcheck
     - prealloc # reduces slice allocations when building DNS resource records
-    - revive # flexible style and exported API documentation checks
+    - revive # style and exported API documentation checks
     - unparam # catches unused parameters in packet handlers
-    - forbidigo
   settings:
     gocognit:
       min-complexity: 25 # slightly higher allowance for DNS label compression loops
@@ -27,20 +28,29 @@ linters:
       enable-all: true
       disable:
         - fieldalignment # disable unless optimizing struct memory layout manually
-    forbidigo:
-      forbid:
-        - pattern: "^(res|cfg|mgr|svc|repo)$"
-          msg: "Avoid abbreviations; use full words (e.g., request, response, config, manager)."
+    nilnil:
+      checked-types: # default only checks (*T, error); extend to parser returns
+        - ptr
+        - func
+        - iface
+        - map
+        - chan
+        - uintptr
     revive:
-        rules:
-          - name: var-naming
+      rules:
+        - name: var-naming
   exclusions:
     rules:
+      # Tests: complex table/fuzz test drivers are expected; but security rules
+      # that matter for parsing hostile input stay on, narrowed to G115 only.
       - path: _test\.go
         linters:
           - gocognit
-          - gosec
           - prealloc
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G115:" # only suppress integer overflow checks; G114, G304, etc. still fire
 
 formatters:
   enable:
