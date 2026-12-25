@@ -40,3 +40,5 @@ go.work.sum
 
 # Verification runs: scratch state and evidence (the evidence is local proof, not source)
 .verify/
+bin
+NUL
