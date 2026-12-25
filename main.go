@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"strings"
@@ -121,42 +122,23 @@ func openMcastSocket(ifname string) (*net.UDPConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Interface indexes come from the kernel as positive ints and there are far
+	// fewer of them than int32 can hold, but the conversion is checked rather
+	// than assumed so a wrapped negative index cannot silently address the
+	// wrong interface.
+	if iface.Index < 0 || iface.Index > math.MaxInt32 {
+		return nil, fmt.Errorf("interface index %d of %s out of range", iface.Index, ifname)
+	}
+	ifindex := int32(iface.Index)
 
 	listenConfig := net.ListenConfig{
 		Control: func(network, address string, c syscall.RawConn) error {
 			var sockErr error
-			err := c.Control(func(fd uintptr) {
-				// Allow coexisting on port 5353 with avahi-daemon or other mDNS listeners.
-				if e := unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); e != nil {
-					sockErr = e
-					return
-				}
-				if e := unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1); e != nil {
-					sockErr = e
-					return
-				}
-				// Pin traffic on this socket to a single NIC so replies stay local to that link.
-				if e := unix.SetsockoptString(int(fd), unix.SOL_SOCKET, unix.SO_BINDTODEVICE, ifname); e != nil {
-					sockErr = e
-					return
-				}
-				// RFC 6762 section 11: mDNS packets MUST use IP TTL 255.
-				if e := unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_TTL, 255); e != nil {
-					sockErr = e
-					return
-				}
-				// Choose the reply source address from this NIC rather than the
-				// routing table, so an eth0 query is never answered from wlan0.
-				// The ifindex form works before the interface has an IPv4 address.
-				if e := unix.SetsockoptIPMreqn(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_IF, &unix.IPMreqn{
-					Ifindex: int32(iface.Index),
-				}); e != nil {
-					sockErr = e
-					return
-				}
+			ctrlErr := c.Control(func(fd uintptr) {
+				sockErr = applySocketOptions(int(fd), ifname, ifindex)
 			})
-			if err != nil {
-				return err
+			if ctrlErr != nil {
+				return ctrlErr
 			}
 			return sockErr
 		},
@@ -172,52 +154,89 @@ func openMcastSocket(ifname string) (*net.UDPConn, error) {
 	group := net.ParseIP(mcastIP)
 	rawConn, err := udpConnection.SyscallConn()
 	if err != nil {
-		udpConnection.Close()
+		// Report the reason the socket is being discarded; a failure to close a
+		// socket that is already unusable adds nothing and would mask it.
+		_ = udpConnection.Close()
 		return nil, err
 	}
 	var joinErr error
 	err = rawConn.Control(func(fd uintptr) {
-		var ifaceIP [4]byte
-		if ip4, e := getInterfaceIPv4(ifname); e == nil {
-			copy(ifaceIP[:], ip4)
-		}
-		var grp [4]byte
-		copy(grp[:], group.To4())
-		req := &unix.IPMreq{
-			Multiaddr: grp,
-			Interface: ifaceIP,
-		}
-		// Prefer interface index when available so joining works even before an IP is assigned.
-		if iface.Index > 0 {
-			mreqn := &unix.IPMreqn{
-				Multiaddr: grp,
-				Address:   ifaceIP,
-				Ifindex:   int32(iface.Index),
-			}
-			joinErr = unix.SetsockoptIPMreqn(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, mreqn)
-		} else {
-			joinErr = unix.SetsockoptIPMreq(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, req)
-		}
+		joinErr = joinMcastGroup(int(fd), ifname, group, ifindex)
 	})
 	if err != nil {
-		udpConnection.Close()
+		_ = udpConnection.Close()
 		return nil, err
 	}
 	if joinErr != nil {
-		udpConnection.Close()
+		_ = udpConnection.Close()
 		return nil, joinErr
 	}
 
 	return udpConnection, nil
 }
 
+// applySocketOptions configures the options the responder needs on fd, the
+// socket the kernel is about to bind to [mcastAddr].
+//
+// They are applied before the bind so every packet the socket ever sees obeys
+// them. Each is a separate early return because a failure on any one of them
+// makes the socket unusable for its purpose; the caller reports the first.
+func applySocketOptions(fd int, ifname string, ifindex int32) error {
+	// Allow coexisting on port 5353 with avahi-daemon or other mDNS listeners.
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
+		return err
+	}
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEPORT, 1); err != nil {
+		return err
+	}
+	// Pin traffic on this socket to a single NIC so replies stay local to that link.
+	if err := unix.SetsockoptString(fd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE, ifname); err != nil {
+		return err
+	}
+	// RFC 6762 section 11: mDNS packets MUST use IP TTL 255.
+	if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_MULTICAST_TTL, 255); err != nil {
+		return err
+	}
+	// Choose the reply source address from this NIC rather than the routing
+	// table, so an eth0 query is never answered from wlan0. The ifindex form
+	// works before the interface has an IPv4 address.
+	return unix.SetsockoptIPMreqn(fd, unix.IPPROTO_IP, unix.IP_MULTICAST_IF, &unix.IPMreqn{
+		Ifindex: ifindex,
+	})
+}
+
+// joinMcastGroup joins group on the interface named by ifname.
+//
+// The ifindex form is preferred so the join works even before an address is
+// assigned; the [unix.IPMreq] form is the fallback for a kernel that reports no
+// index.
+func joinMcastGroup(fd int, ifname string, group net.IP, ifindex int32) error {
+	var ifaceIP [4]byte
+	if ip4, err := getInterfaceIPv4(ifname); err == nil {
+		copy(ifaceIP[:], ip4)
+	}
+	var grp [4]byte
+	copy(grp[:], group.To4())
+
+	if ifindex > 0 {
+		return unix.SetsockoptIPMreqn(fd, unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, &unix.IPMreqn{
+			Multiaddr: grp,
+			Address:   ifaceIP,
+			Ifindex:   ifindex,
+		})
+	}
+	return unix.SetsockoptIPMreq(fd, unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, &unix.IPMreq{
+		Multiaddr: grp,
+		Interface: ifaceIP,
+	})
+}
+
 // listenInterface runs a receive-and-reply loop for ifname until wg is done
 // or the process exits.
 //
-// For each incoming mDNS query, it resolves ifname's current IPv4 address via
-// [getInterfaceIPv4] so DHCP changes take effect without restarting the service,
-// builds an authoritative A record response with [ttl], and sends it to dst.
-// Socket read errors reopen the socket via [openMcastSocket].
+// Each datagram is handled by [handleDatagram], which re-resolves the address
+// per query so DHCP changes take effect without restarting the service. Socket
+// read errors reopen the socket via [openMcastSocket].
 func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 	defer wg.Done()
 
@@ -240,83 +259,95 @@ func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 			n, _, flags, src, err := conn.ReadMsgUDP(buf, nil)
 			if err != nil {
 				slog.Warn("read error", "iface", ifname, "err", err, "retry_in", "2s")
-				conn.Close()
+				// The socket is being discarded for a read error; a failure to
+				// close it is not what the operator needs to see.
+				_ = conn.Close()
 				time.Sleep(2 * time.Second)
 				break
 			}
-			// MSG_TRUNC reports silent data loss, not an out-of-bounds read. The
-			// kernel cannot write past buf, so there is no overrun risk; but when
-			// a datagram exceeds mdnsMaxMsgSize it copies a prefix, sets this flag,
-			// and returns no error. Without this check the shortened packet would
-			// reach Unpack and be reported as malformed, which hides a real
-			// size problem behind a parser error.
-			if flags&unix.MSG_TRUNC != 0 {
-				slog.Warn("truncated datagram dropped", "iface", ifname, "from", src, "copied", n)
-				continue
-			}
 
-			// buf[:n] is re-sliced, not resized: the Go runtime bounds-checks the
-			// slice expression and panics if n exceeds cap(buf), and n is returned
-			// by the kernel which never exceeds len(buf). Unpack bounds-checks the
-			// packet contents itself. No explicit length check is needed here, and
-			// adding one would be dead code implying a threat model that cannot
-			// occur; the risks in a DNS parser are integer overflow and unbounded
-			// allocation inside Unpack, which gosec's G115 check covers.
-			msg := new(dns.Msg)
-			if err := msg.Unpack(buf[:n]); err != nil {
-				slog.Debug("malformed packet", "iface", ifname, "from", src, "err", err)
-				continue
-			}
-			// Ignore mDNS response packets so we only answer incoming queries.
-			if msg.Response {
-				slog.Debug("ignoring response packet", "iface", ifname, "from", src)
-				continue
-			}
-			for _, q := range msg.Question {
-				slog.Debug("query received", "iface", ifname, "from", src, "name", q.Name,
-					"type", dns.TypeToString[q.Qtype], "class", q.Qclass)
-			}
-
-			// Re-read the IPv4 address per query so DHCP changes on eth0 take effect immediately.
-			ip4, err := getInterfaceIPv4(ifname)
-			if err != nil || ip4 == nil {
-				slog.Debug("no IPv4 address, skipping", "iface", ifname, "err", err)
-				continue
-			}
-
-			// Collect the questions this responder is authoritative for before
-			// building a response, because the two response shapes differ in ID,
-			// Question Section, class and TTL.
-			matched, normalised, unicastRequested := matchQuestions(msg)
-			if len(matched) == 0 {
-				continue
-			}
-
-			// A query from an ephemeral port is a one-shot legacy resolver and
-			// needs a conventional unicast response (RFC 6762 section 6.7);
-			// anything from port 5353 is a full mDNS participant and gets the
-			// multicast shape, unicast only if it set the QU bit (section 5.4).
-			legacy := src.Port != 5353
-			resp := buildResponse(msg, matched, normalised, ip4, legacy)
-
-			rawResp, err := resp.Pack()
-			if err != nil {
-				slog.Error("pack response failed", "iface", ifname, "err", err)
-				continue
-			}
-			to := dst
-			if legacy || unicastRequested {
-				slog.Debug("unicast reply", "iface", ifname, "to", src, "legacy", legacy,
-					"answer", ip4, "answers", len(resp.Answer))
-				to = src
-			} else {
-				slog.Debug("multicast reply", "iface", ifname, "to", dst,
-					"answer", ip4, "answers", len(resp.Answer))
-			}
-			if _, err := conn.WriteToUDP(rawResp, to); err != nil {
-				slog.Warn("write failed", "iface", ifname, "to", to, "err", err)
-			}
+			handleDatagram(conn, ifname, dst, src, buf[:n], flags)
 		}
+	}
+}
+
+// handleDatagram answers one received datagram, packet, which holds n bytes
+// from src on ifname.
+//
+// It is separate from [listenInterface] so the lifecycle loop stays a lifecycle
+// loop: everything between a successful read and the reply lives here, and the
+// caller decides what a read error means.
+func handleDatagram(conn *net.UDPConn, ifname string, dst, src *net.UDPAddr, packet []byte, flags int) {
+	// MSG_TRUNC reports silent data loss, not an out-of-bounds read. The kernel
+	// cannot write past buf, so there is no overrun risk; but when a datagram
+	// exceeds mdnsMaxMsgSize it copies a prefix, sets this flag, and returns no
+	// error. Without this check the shortened packet would reach Unpack and be
+	// reported as malformed, which hides a real size problem behind a parser
+	// error.
+	if flags&unix.MSG_TRUNC != 0 {
+		slog.Warn("truncated datagram dropped", "iface", ifname, "from", src, "copied", len(packet))
+		return
+	}
+
+	// packet is a prefix of the read buffer, not a resized one: the kernel never
+	// returns more than the buffer's length, and Unpack bounds-checks the
+	// contents itself. No explicit length check is needed here, and adding one
+	// would be dead code implying a threat model that cannot occur; the risks in
+	// a DNS parser are integer overflow and unbounded allocation inside Unpack,
+	// which gosec's G115 check covers.
+	msg := new(dns.Msg)
+	if err := msg.Unpack(packet); err != nil {
+		slog.Debug("malformed packet", "iface", ifname, "from", src, "err", err)
+		return
+	}
+	// Ignore mDNS response packets so we only answer incoming queries.
+	if msg.Response {
+		slog.Debug("ignoring response packet", "iface", ifname, "from", src)
+		return
+	}
+	for _, q := range msg.Question {
+		slog.Debug("query received", "iface", ifname, "from", src, "name", q.Name,
+			"type", dns.TypeToString[q.Qtype], "class", q.Qclass)
+	}
+
+	// Re-read the IPv4 address per query so DHCP changes on eth0 take effect immediately.
+	ip4, err := getInterfaceIPv4(ifname)
+	if err != nil || ip4 == nil {
+		slog.Debug("no IPv4 address, skipping", "iface", ifname, "err", err)
+		return
+	}
+
+	// Collect the questions this responder is authoritative for before building
+	// a response, because the two response shapes differ in ID, Question
+	// Section, class and TTL.
+	matched, normalised, unicastRequested := matchQuestions(msg)
+	if len(matched) == 0 {
+		return
+	}
+
+	// A query from an ephemeral port is a one-shot legacy resolver and needs a
+	// conventional unicast response (RFC 6762 section 6.7); anything from port
+	// 5353 is a full mDNS participant and gets the multicast shape, unicast only
+	// if it set the QU bit (section 5.4).
+	legacy := src.Port != 5353
+	resp := buildResponse(msg, matched, normalised, ip4, legacy)
+
+	rawResp, err := resp.Pack()
+	if err != nil {
+		slog.Error("pack response failed", "iface", ifname, "err", err)
+		return
+	}
+	to := dst
+	if legacy || unicastRequested {
+		slog.Debug("unicast reply", "iface", ifname, "to", src, "legacy", legacy,
+			"answer", ip4, "answers", len(resp.Answer))
+		to = src
+	} else {
+		slog.Debug("multicast reply", "iface", ifname, "to", dst,
+			"answer", ip4, "answers", len(resp.Answer))
+	}
+	if _, err := conn.WriteToUDP(rawResp, to); err != nil {
+		slog.Warn("write failed", "iface", ifname, "to", to, "err", err)
 	}
 }
 
