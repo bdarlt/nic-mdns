@@ -66,3 +66,47 @@ tasks:
     cmds:
       - |
         pwsh -NoProfile -ExecutionPolicy Bypass -File sandbox-crush/sandbox-run.ps1
+
+  sandbox:review:
+    desc: Show what the sandbox exported (read-only, never merges)
+    cmds:
+      - |
+        bundle=sandbox-crush/.sandbox-out/changes.bundle
+        if [ ! -f "$bundle" ]; then
+          echo "no bundle at $bundle" >&2
+          exit 1
+        fi
+        git fetch "$bundle"
+        echo "== commits =="
+        git log --oneline HEAD..FETCH_HEAD
+        echo
+        echo "== diffstat =="
+        git diff --stat HEAD...FETCH_HEAD
+        echo
+        if [ -d .verify/evidence ]; then
+          echo "== verify evidence =="
+          find .verify/evidence -maxdepth 2 -type d | sort
+        fi
+
+  sandbox:verify:
+    desc: Run the mDNS verification lab on the host (outside the agent)
+    preconditions:
+      - sh: command -v podman
+        msg: "podman not found. Install it and run `podman machine start` first."
+      - sh: command -v bash
+        msg: "bash not found (Git Bash or WSL) — the lab script needs POSIX bash."
+    vars:
+      RUN: '{{.RUN | default "smoke-1"}}'
+      IFACE: '{{.IFACE | default "eth0"}}'
+      NAME: '{{.NAME | default "home.local"}}'
+    env:
+      LAB_RUN: '{{.RUN}}'
+      LAB_IFACE: '{{.IFACE}}'
+    cmds:
+      - bash .claude/skills/verify/scripts/lab.sh build
+      - bash .claude/skills/verify/scripts/lab.sh launch
+      - bash .claude/skills/verify/scripts/lab.sh doctor
+      - mkdir -p .verify/evidence/{{.RUN}}
+      - bash .claude/skills/verify/scripts/lab.sh query {{.NAME}} > .verify/evidence/{{.RUN}}/reply.json
+      - bash .claude/skills/verify/scripts/lab.sh logs > .verify/evidence/{{.RUN}}/responder.log
+      - bash .claude/skills/verify/scripts/lab.sh teardown
