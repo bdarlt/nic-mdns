@@ -1,0 +1,100 @@
+FROM ubuntu:24.04
+
+ARG TARGETARCH
+ARG GO_VERSION=1.27.4
+ARG CRUSH_VERSION=1.2.1
+ARG GOLANGCI_LINT_VERSION=2.16.0
+ARG TASK_VERSION=3.55.0
+ARG GREMLINS_VERSION=0.10.0
+ARG SCC_VERSION=4.1.0
+ARG AST_GREP_VERSION=0.51.4
+ARG YQ_VERSION=4.55.1
+ARG GOTESTSUM_VERSION=1.13.0
+ARG GOFUMPT_VERSION=0.12.0
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV GOROOT=/usr/local/go
+ENV GOPATH=/go
+ENV PATH="/usr/local/go/bin:/go/bin:/usr/local/bin:${PATH}"
+
+# 1. Base Ubuntu Noble packages + gcc (for `go test -race`), unzip, and universal-ctags
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    bash \
+    curl \
+    unzip \
+    ca-certificates \
+    gcc \
+    libc6-dev \
+    ripgrep \
+    fd-find \
+    jq \
+    universal-ctags \
+    && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. Install Go into /usr/local/go
+RUN GO_HOST="https://go.dev" && \
+    curl -fsSL "${GO_HOST}/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" \
+    | tar -C /usr/local -xz
+
+# 3. Install Task into /usr/local/bin
+RUN GH_HOST="https://github.com" && \
+    curl -fsSL "${GH_HOST}/go-task/task/releases/download/v${TASK_VERSION}/task_linux_${TARGETARCH}.tar.gz" \
+    | tar -C /usr/local/bin -xz task
+
+# 4. Install golangci-lint into /usr/local/bin
+RUN GH_HOST="https://github.com" && \
+    curl -fsSL "${GH_HOST}/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${TARGETARCH}.tar.gz" \
+    | tar -C /usr/local/bin --strip-components=1 -xz "golangci-lint-${GOLANGCI_LINT_VERSION}-linux-${TARGETARCH}/golangci-lint"
+
+# 5. Install Gremlins into /usr/local/bin (uses amd64/arm64 naming)
+RUN GH_HOST="https://github.com" && \
+    curl -fsSL "${GH_HOST}/go-gremlins/gremlins/releases/download/v${GREMLINS_VERSION}/gremlins_${GREMLINS_VERSION}_linux_${TARGETARCH}.tar.gz" \
+    | tar -C /usr/local/bin -xz gremlins
+
+# 6. Install Crush into /usr/local/bin (uses x86_64/arm64 naming)
+RUN GH_HOST="https://github.com" && \
+    CRUSH_ARCH=$([ "$TARGETARCH" = "amd64" ] && echo "x86_64" || echo "$TARGETARCH") && \
+    curl -fsSL "${GH_HOST}/charmbracelet/crush/releases/download/v${CRUSH_VERSION}/crush_${CRUSH_VERSION}_Linux_${CRUSH_ARCH}.tar.gz" \
+    | tar -C /usr/local/bin --strip-components=1 -xz "crush_${CRUSH_VERSION}_Linux_${CRUSH_ARCH}/crush"
+
+# 7. Install scc into /usr/local/bin (uses x86_64/arm64 naming)
+RUN GH_HOST="https://github.com" && \
+    SCC_ARCH=$([ "$TARGETARCH" = "amd64" ] && echo "x86_64" || echo "$TARGETARCH") && \
+    curl -fsSL "${GH_HOST}/boyter/scc/releases/download/v${SCC_VERSION}/scc_Linux_${SCC_ARCH}.tar.gz" \
+    | tar -C /usr/local/bin -xz scc
+
+# 8. Install ast-grep into /usr/local/bin (uses x86_64/aarch64 GNU triples)
+RUN GH_HOST="https://github.com" && \
+    AST_ARCH=$([ "$TARGETARCH" = "amd64" ] && echo "x86_64" || echo "aarch64") && \
+    curl -fsSL "${GH_HOST}/ast-grep/ast-grep/releases/download/${AST_GREP_VERSION}/app-${AST_ARCH}-unknown-linux-gnu.zip" -o /tmp/ast-grep.zip && \
+    unzip -q /tmp/ast-grep.zip -d /usr/local/bin && \
+    rm -f /tmp/ast-grep.zip
+
+# 9. Install yq into /usr/local/bin (uses amd64/arm64 naming)
+RUN GH_HOST="https://github.com" && \
+    curl -fsSL "${GH_HOST}/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" -o /usr/local/bin/yq && \
+    chmod +x /usr/local/bin/yq
+
+# 10. Install Go-native factory & analysis tools into /usr/local/bin
+RUN GH_MOD="github.com" && \
+    export GOBIN=/usr/local/bin && \
+    go install "gotest.tools/gotestsum@v${GOTESTSUM_VERSION}" && \
+    go install "mvdan.cc/gofumpt@v${GOFUMPT_VERSION}" && \
+    go install golang.org/x/vuln/cmd/govulncheck@latest && \
+    go install golang.org/x/tools/cmd/deadcode@latest golang.org/x/tools/cmd/goimports@latest && \
+    go install "${GH_MOD}/loov/goda@latest" && \
+    go clean -cache -modcache
+
+# 11. Sandbox-only Git identity (no credentials or remotes)
+RUN git config --global user.name "Crush Sandbox" && \
+    git config --global user.email "crush@sandbox.local" && \
+    git config --global init.defaultBranch main
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["--yolo"]

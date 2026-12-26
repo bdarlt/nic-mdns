@@ -1,0 +1,86 @@
+version: '3'
+
+tasks:
+  # --- Agent & Developer One-Liners ---
+  fmt:
+    desc: Format Go code and tidy modules
+    cmds:
+      - gofmt -s -w .
+      - go mod tidy
+
+  lint:
+    desc: Run golangci-lint targeting Linux arm64
+    env:
+      GOOS: linux
+      GOARCH: arm64
+    cmds:
+      - golangci-lint run ./...
+
+  fix:
+    desc: Auto-format and auto-fix lint issues
+    cmds:
+      - task: fmt
+      - GOOS=linux GOARCH=arm64 golangci-lint run --fix ./...
+
+  test:
+    desc: Run race detector and goleak tests
+    cmds:
+      - go test -race -count=1 ./...
+
+  mutate:
+    desc: Run gremlins mutation testing on changed files
+    cmds:
+      - podman run --rm -v "${PWD}:/src:ro" crush-go-sandbox sh -c 'mkdir -p /work && cp -r /src/. /work/ && cd /work && gremlins unleash --schemata --diff'
+
+  build:arm64:
+    desc: Build static Linux arm64 binary for Ubuntu Noble
+    env:
+      CGO_ENABLED: "0"
+      GOOS: linux
+      GOARCH: arm64
+    cmds:
+      - go build -trimpath -ldflags="-s -w" -o bin/app-linux-arm64 .
+
+  check:
+    desc: Full quality gate (lint + race/goleak tests + arm64 build) inside the sandbox
+    cmds:
+      - podman run --rm -v "${PWD}:/src:ro" crush-go-sandbox sh -c 'mkdir -p /work && cp -r /src/. /work/ && cd /work && task lint && task test && task build:arm64'
+
+  verify:
+    desc: Deep verification including mutation testing
+    deps: [check, mutate]
+
+  # --- Host Sandbox Lifecycle (Windows 11 PowerShell) ---
+  sandbox:build:
+    desc: Build or update the Podman sandbox image from versions.env
+    dir: '{{.USER_WORKING_DIR}}'
+    cmds:
+      - podman build -f ContainerFile --build-arg-file versions.env -t crush-go-sandbox .
+
+  sandbox:
+    desc: Run Crush in YOLO mode inside the isolated Podman sandbox
+    cmds:
+      - powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path .sandbox-out | Out-Null"
+      - |
+        podman run -it --rm `
+          --env-file "$HOME/.config/crush/.env" `
+          -v "${PWD}:/src:ro" `
+          -v "${PWD}/.sandbox-out:/out" `
+          -v "$HOME/.config/crush/crush.json:/root/.config/crush/crush.json:ro" `
+          -v "$HOME/.config/agents/skills:/root/.config/agents/skills:ro" `
+          -v crush-go-mod:/go/pkg/mod `
+          -v crush-go-build:/root/.cache/go-build `
+          crush-go-sandbox --yolo
+
+  sandbox:review:
+    desc: Inspect commits exported from the last sandbox session
+    cmds:
+      - git fetch ./.sandbox-out/changes.bundle
+      - git log -p HEAD..FETCH_HEAD
+
+  sandbox:merge:
+    desc: Merge exported sandbox commits into current branch and clean up
+    cmds:
+      - git fetch ./.sandbox-out/changes.bundle
+      - git merge FETCH_HEAD
+      - powershell -NoProfile -Command "Remove-Item -Recurse -Force .sandbox-out"
