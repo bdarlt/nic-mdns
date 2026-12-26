@@ -32,6 +32,7 @@ numbered file here.
 | [ADR-015](015-msg-trunc.md) | Check `MSG_TRUNC`, drop oversized datagrams loudly | Accepted | Nygard |
 | [ADR-016](016-response-shape.md) | Two response shapes, chosen by source port | Accepted | MADR |
 | [ADR-017](017-nsec-negative-aaaa.md) | Answer AAAA queries with an NSEC negative answer | Accepted | MADR |
+| [ADR-018](018-taskfile-for-repeated-commands.md) | Repeated command sequences live in the Taskfile | Accepted | Nygard |
 
 ## Reference material
 
