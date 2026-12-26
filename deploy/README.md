@@ -79,7 +79,7 @@ Note that `libnss-mdns` still performs its own lookup without the daemon, so
 
 ## Stopping and restarting
 
-There is no signal handler yet (see ADR-010 in `docs/adl/neededADRs.md`), so
+There is no signal handler yet (see ADR-010 in `docs/adl/README.md`), so
 SIGTERM terminates the process and the kernel closes the socket. `SO_REUSEPORT`
 plus the responder's built-in 5-second retry means a fast restart recovers
 cleanly.
