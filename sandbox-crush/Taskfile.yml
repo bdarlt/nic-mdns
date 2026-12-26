@@ -60,17 +60,7 @@ tasks:
   sandbox:
     desc: Run Crush in YOLO mode inside the isolated Podman sandbox
     cmds:
-      - powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path .sandbox-out | Out-Null"
-      - |
-        podman run -it --rm `
-          --env-file "$HOME/.config/crush/.env" `
-          -v "${PWD}:/src:ro" `
-          -v "${PWD}/.sandbox-out:/out" `
-          -v "$HOME/.config/crush/crush.json:/root/.config/crush/crush.json:ro" `
-          -v "$HOME/.config/agents/skills:/root/.config/agents/skills:ro" `
-          -v crush-go-mod:/go/pkg/mod `
-          -v crush-go-build:/root/.cache/go-build `
-          crush-go-sandbox --yolo
+      - pwsh -NoProfile -ExecutionPolicy Bypass -File sandbox-run.ps1
 
   sandbox:review:
     desc: Inspect commits exported from the last sandbox session

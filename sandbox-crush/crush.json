@@ -1,0 +1,111 @@
+{
+  "$schema": "https://charm.land/crush.json",
+  "default_model": "deepseek-v4-flash",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "view|edit|write|grep|bash|ls|glob|fetch",
+        "command": "/usr/local/bin/hook-dotenv.sh"
+      }
+    ]
+  },
+  "providers": {
+    "deepseek": {
+      "id": "deepseek",
+      "name": "DeepSeek API",
+      "api_base": "https://deepseek.com",
+      "api_key": "$DEEPSEEK_API_KEY",
+      "models": [
+        {
+          "id": "deepseek-v4-pro",
+          "name": "DeepSeek V4 Pro",
+          "context_window": 1000000,
+          "default_max_tokens": 8192
+        },
+        {
+          "id": "deepseek-v4-flash",
+          "name": "DeepSeek V4 Flash",
+          "context_window": 1000000,
+          "default_max_tokens": 8192
+        }
+      ]
+    },
+    "kimi": {
+      "id": "kimi",
+      "name": "Moonshot Kimi",
+      "api_base": "https://moonshot.cn",
+      "api_key": "$KIMI_API_KEY",
+      "models": [
+        {
+          "id": "kimi-k2.7-code",
+          "name": "Kimi K2.7 Code"
+        },
+        {
+          "id": "kimi-k2.6",
+          "name": "Kimi K2.6"
+        },
+        {
+          "id": "kimi-k3",
+          "name": "Kimi K3"
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro"
+        }
+      ]
+    },
+    "mistral": {
+      "id": "mistral",
+      "name": "Mistral AI",
+      "api_base": "https://mistral.ai",
+      "api_key": "$MISTRAL_API_KEY",
+      "models": [
+        {
+          "id": "mistral-medium-3-5",
+          "name": "Mistral Medium 3.5"
+        },
+        {
+          "id": "mistral-small-2603",
+          "name": "Mistral Small 4"
+        },
+        {
+          "id": "codestral-2501",
+          "name": "Codestral"
+        }
+      ]
+    },
+    "moonshot": {
+      "api_key": "$MOONSHOT_API_KEY"
+    },
+    "gemini": {
+      "api_key": "$GEMINI_API_KEY"
+    }
+  },
+  "models": {
+    "large": {
+      "model": "deepseek-v4-flash",
+      "provider": "deepseek",
+      "max_tokens": 8192
+    }
+  },
+  "recent_models": {
+    "large": [
+      {
+        "model": "deepseek-v4-flash",
+        "provider": "deepseek"
+      },
+      {
+        "model": "gemini-4-hydrogen",
+        "provider": "gemini"
+      },
+      {
+        "model": "kimi-k3",
+        "provider": "moonshot"
+      },
+      {
+        "model": "deepseek-v4-pro",
+        "provider": "deepseek"
+      }
+    ]
+  }
+}

@@ -57,3 +57,12 @@ tasks:
   check:
     desc: Run everything an agent must pass before touching main.go
     deps: [build, vet, lint, hygiene]
+
+  sandbox:
+    desc: Run Crush in YOLO mode in the isolated Podman sandbox (keys from Credential Manager)
+    preconditions:
+      - sh: command -v podman
+        msg: "podman not found. Install it and run `podman machine start` first."
+    cmds:
+      - |
+        pwsh -NoProfile -ExecutionPolicy Bypass -File sandbox-crush/sandbox-run.ps1

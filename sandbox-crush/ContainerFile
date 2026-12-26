@@ -93,7 +93,9 @@ RUN git config --global user.name "Crush Sandbox" && \
     git config --global init.defaultBranch main
 
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY .crush/hook-dotenv.sh /usr/local/bin/hook-dotenv.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/hook-dotenv.sh && \
+    mkdir -p /root/.config/crush/skills
 
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

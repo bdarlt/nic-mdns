@@ -1,90 +1,211 @@
-# Containerized Go & Coding-Agent Sandbox Specification
+# Containerized Crush Sandbox — Specification
 
-## 1. Objective & Design Drivers
-* **Eliminate Prompt Fatigue & Increase Velocity:** Run the coding agent (`crush`) in YOLO mode without permission prompts by moving the safety boundary from per-command approval to container isolation.
-* **Host & Git Protection:** Prevent the agent from corrupting host files, mutating `.git` history, or pushing directly to remotes while allowing full local commits and reproducible patch extraction via `git bundle`.
-* **Cross-Platform / Multi-Arch Reproducibility:** Build and run deterministically across developer machines (Windows `x86_64`/`amd64` and Linux `x86_64`/`arm64`), targeting the host CPU architecture.
+**Status:** implemented. Every claim below is checkable against a file in this
+directory or a command named in it. Anything not checkable is listed under
+[Open Items](#7-open-items).
 
----
+## 1. Problem
 
-## 2. Machine Types & Platform Matrix
+Crush in permission-prompting mode interrupts on every tool call. Approving
+each one is prompt fatigue; blanket-approving is worse, because YOLO mode gives
+the agent an unsupervised shell on the developer's machine.
 
-| Role | OS | Architecture (`TARGETOS` / `TARGETARCH`) | Notes |
+This sandbox moves the safety boundary from *per-command approval* to
+*container isolation*. The agent gets `--yolo`; the host keeps a read-only
+mount and a git bundle.
+
+## 2. Goals and Non-Goals
+
+**Goals**
+
+| # | Goal | Mechanism |
+| :-- | :--- | :--- |
+| G1 | Run Crush unattended, no prompts | `--yolo` inside the container |
+| G2 | Host working tree cannot be modified | repo mounted `:ro` at `/src`; all writes go to `/workspace` |
+| G3 | Git history cannot be rewritten or pushed | `entrypoint.sh` strips remotes; no credentials in the container |
+| G4 | Work leaves the container in reviewable form | `git bundle` of `sandbox-base..HEAD`, written on exit |
+| G5 | Same toolchain on every host | versions pinned in `versions.env` |
+| G6 | `.env` files are not readable by the agent | `PreToolUse` hook; no `.env` in the image or in `/workspace` |
+
+**Non-Goals** — deliberately out of scope; do not "fix" these:
+
+* **N1 — Sandboxing the image build.** `podman build` runs network-enabled and
+  without digest pins. Supply-chain hardening is not covered.
+* **N2 — Multi-architecture images.** The image is built for the host
+  architecture; there is no QEMU stage.
+* **N3 — Preventing git-history mutation inside the container.** The agent may
+  rewrite `.git` in `/workspace`; that copy is discarded. G3 protects the
+  *host*.
+* **N4 — Network egress control.** The container has unrestricted outbound
+  access. See O2.
+* **N5 — Defending against a malicious agent.** The hook and the read-only
+  mount are guardrails against mistakes, not a security boundary against an
+  adversary who has read this file.
+
+## 3. Platform Matrix
+
+| Role | OS | Arch | Notes |
 | :--- | :--- | :--- | :--- |
-| **Dev Machine (Host A)** | Windows | `windows/amd64` (`x86_64`, 64-bit) | Runs rootless Podman via WSL2 / Podman Machine |
-| **Dev Machine (Host B)** | Linux | `linux/amd64` or `linux/arm64` (64-bit) | Runs rootless Podman natively |
-| **Target Container** | Linux (Ubuntu Noble `24.04`) | host architecture (`amd64` or `arm64`) | Built via `podman build`; no cross-arch emulation |
+| Host A | Windows | `amd64` | Podman Machine / WSL2 |
+| Host B | Linux | `amd64` or `arm64` | native rootless Podman |
+| Container | Ubuntu 24.04 | **host arch** | `FROM ubuntu:24.04`, no `--platform` |
 
-### Podman Build Variable Mapping
-Podman exposes automatic `ARG`s per `FROM` stage (must be re-declared in every stage):
-* `TARGETOS` -> `linux` or `windows`
-* `TARGETARCH` -> `amd64` (`x86_64`), `arm64` (`aarch64`), `386`, `arm`
-* `TARGETPLATFORM` -> e.g., `linux/arm64`
+`TARGETARCH` is supplied by the build platform, so an `amd64` host produces an
+`amd64` image. A `linux/arm64` image on an `amd64` host would need
+`--platform linux/arm64` plus an emulator, which is not configured (N2).
 
-*(Note: The image is built for the host architecture. `TARGETARCH` resolves from the
-build platform, so `amd64` hosts get an `amd64` image and `arm64` hosts get an
-`arm64` image. There is no QEMU emulation stage; a `linux/arm64` image on an
-`amd64` host requires `--platform linux/arm64` and an emulator, which is not
-configured.)*
+## 4. Image Contents
 
----
+Base `ubuntu:24.04`. Versions come from `versions.env` via
+`podman build --build-arg-file versions.env`.
 
-## 3. Tooling & Pinned Versions
-
-| Component | Version / Source | Install Path / Location | Purpose |
+| Component | `versions.env` key | Path | Purpose |
 | :--- | :--- | :--- | :--- |
-| **Base OS** | `ubuntu:24.04` (`ubuntu:noble`) | Container base | Stable glibc runtime for Go & CLI tools |
-| **Go Toolchain** | **`1.27.4`** | `/usr/local/go` (`PATH` includes `/usr/local/go/bin`) | Compilation and testing |
-| **Crush CLI** | Pinned release binary (`linux-arm64` / `x86_64` mapped) | `/usr/local/bin/crush` | Agentic coding harness |
-| **`golangci-lint`** | Pinned release binary (`v2.x` / Go 1.27 compatible) | `/usr/local/bin/golangci-lint` | Deterministic static analysis |
-| **`task` (go-task)** | Pinned release binary | `/usr/local/bin/task` | Cross-platform task runner (`Taskfile.yml` `check` target) |
-| **`gremlins`** | Pinned release binary | `/usr/local/bin/gremlins` | Mutation testing |
-| **`goleak`** | `go.uber.org/goleak` (Go module dependency) | `go.mod` | Goroutine leak verification |
+| Go | `GO_VERSION` (1.27.4) | `/usr/local/go` | build, test |
+| crush | `CRUSH_VERSION` (1.2.1) | `/usr/local/bin/crush` | the agent |
+| task | `TASK_VERSION` (3.55.0) | `/usr/local/bin/task` | task runner |
+| golangci-lint | `GOLANGCI_LINT_VERSION` (2.16.0) | `/usr/local/bin/golangci-lint` | static analysis |
+| gremlins | `GREMLINS_VERSION` (0.10.0) | `/usr/local/bin/gremlins` | mutation testing |
+| ast-grep | `AST_GREP_VERSION` (0.51.4) | `/usr/local/bin/sg` | structural search |
+| yq | `YQ_VERSION` (4.55.1) | `/usr/local/bin/yq` | YAML |
+| scc | `SCC_VERSION` (4.1.0) | `/usr/local/bin/scc` | LOC count |
+| gotestsum | `GOTESTSUM_VERSION` (1.13.0) | `/usr/local/bin/gotestsum` | test output |
+| gofumpt | `GOFUMPT_VERSION` (0.12.0) | `/usr/local/bin/gofumpt` | formatting |
 
----
+apt packages: `git bash curl unzip ca-certificates gcc libc6-dev ripgrep fd jq
+universal-ctags`. `gcc` is present so `go test -race` works.
 
-## 4. Agent Isolation & Git Workflow Architecture
+Installed with `go install ... @latest` and therefore **not pinned** (O1):
+`govulncheck`, `deadcode`, `goimports`, `goda`.
 
-### Container Runtime Controls (Rootless Podman)
-* **Host Repo Mount:** Mounted **read-only** (`-v "$PWD:/src:ro"`) so the agent cannot alter host working-tree files or `.git` objects.
-* **Writable Workspace:** `entrypoint.sh` copies `/src` into a container-local writable directory (`/workspace`), initializes a local `sandbox-base` Git tag, and relies on the image's global Git identity.
-* **No Remote Credentials:** GitHub/ADO SSH keys, credential helpers, and remote push URLs are excluded from the container; `entrypoint.sh` strips any inherited remotes before the agent starts.
-* **Agent Configuration & Secrets:**
-  * `crush.json` is mounted **read-only** (`:ro`) into the container.
-  * API keys and provider endpoints are injected at runtime via `--env-file` (never baked into image layers).
-* **Go Module & Build Cache:** Named volumes (`crush-go-mod` at `/go/pkg/mod`, `crush-go-build` at `/root/.cache/go-build`) persist downloads between runs. They are outside the safety boundary and can be dropped with `podman volume rm`.
-* **Execution Modes:**
-  * **Interactive:** `podman run --rm -it ... --yolo` for live supervision.
-  * **Headless:** `podman run --rm ...` with prompt/task input for unattended runs.
+Two files are copied in and made executable:
 
-### Exporting Changes Back to Host
-1. Agent commits freely inside `/workspace` without approval prompts.
-2. On container exit (or via `task` target), `entrypoint.sh` writes a bundle to a dedicated mounted output directory (`-v "$PWD/.sandbox-out:/out:rw"`):
-   ```bash
-   git bundle create /out/changes.bundle sandbox-base..HEAD
-   ```
-   An `EXIT` trap guarantees the bundle is written on normal exit, error, or interrupt.
-3. Host developer inspects and applies changes safely:
-   ```bash
-   git fetch .sandbox-out/changes.bundle
-   git log --oneline FETCH_HEAD
-   ```
+* `entrypoint.sh` → `/usr/local/bin/entrypoint.sh`
+* `.crush/hook-dotenv.sh` → `/usr/local/bin/hook-dotenv.sh`
 
----
+The image sets a Git identity (`Crush Sandbox <crush@sandbox.local>`) and bakes
+in no credentials and no remotes.
 
-## 5. Decisions Made vs. Open Items
+## 5. Runtime Contract
 
-### Decisions Made
-* [x] **Runtime Engine:** Rootless Podman (`Containerfile` + `Taskfile.yml`).
-* [x] **Target Image Platform:** Ubuntu Noble (`ubuntu:24.04`) for the host architecture; no cross-arch emulation.
-* [x] **Go Version:** Pinned to **Go `1.27.4`** in `/usr/local/go`.
-* [x] **Autonomy vs. Safety:** YOLO mode (`--yolo`) enabled inside the container; safety enforced via read-only repo mount, stripped Git remotes/credentials, and bundle-only export.
-* [x] **Config & Secrets Split:** Read-only `crush.json` mount + runtime `--env-file` for API keys.
-* [x] **Deterministic Quality Gates:** `Taskfile.yml` `check` target running `lint` + `test` + `build:arm64` inside the container.
-* [x] **Bundle Export:** On exit, `entrypoint.sh` writes a single `changes.bundle` from `sandbox-base..HEAD` via an `EXIT` trap; the host fetches and merges it.
+### 5.1 Mounts
 
-### Decisions Left Open
-* [ ] **Exact Tool Version Pins:** Finalize exact version tags and SHA256 checksums for `crush`, `golangci-lint`, `task`, and `gremlins` in the `Containerfile`.
-* [ ] **Network Egress Policy:** Decide whether the sandbox container keeps unrestricted outbound internet access (for LLM APIs + `go mod download`) or restricts egress via proxy/allowlist with a pre-warmed Go module cache volume.
-* [ ] **Windows Cross-Packaging Requirement:** Confirm whether the same `Containerfile` needs a separate stage/target to fetch `windows/amd64` binaries or if host Windows developers only run the container via Podman Machine.
-* [ ] **Bundle Naming & Retention:** Decide whether `.sandbox-out/` overwrites `changes.bundle` per run or timestamps bundles per session.
+| Host path | Container path | Mode | Why |
+| :--- | :--- | :--- | :--- |
+| repo root | `/src` | `ro` | G2 |
+| `sandbox-crush/.sandbox-out` | `/out` | `rw` | bundle export |
+| `sandbox-crush/crush.json` | `/root/.config/crush/crush.json` | `ro` | config |
+| `$HOME/.local/share/open-pstack/pstack/skills` | `/root/.config/crush/skills` | `ro` | skills |
+| volume `crush-go-mod` | `/go/pkg/mod` | rw | module cache |
+| volume `crush-go-build` | `/root/.cache/go-build` | rw | build cache |
+
+The skills mount targets the **resolved** pstack directory, not
+`~/.config/agents/skills`: those entries are Windows junctions whose targets do
+not resolve inside the Podman VM, so the container sees empty directories.
+
+### 5.2 Secrets
+
+`sandbox-run.ps1` reads API keys from Windows Credential Manager (targets
+`crush/<NAME>`) and passes them to `podman run` as `-e NAME=value`.
+
+* No temp file, no `--env-file`, no image layer, no git object holds a key.
+* `api_key` values in `crush.json` are `$NAME` references to those variables,
+  never literals.
+* If no `crush/*` credential exists, `sandbox-run.ps1` throws before starting
+  the container.
+
+### 5.3 Secret-guard hook
+
+`crush.json` registers a `PreToolUse` hook matching
+`view|edit|write|grep|bash|ls|glob|fetch` that runs
+`/usr/local/bin/hook-dotenv.sh`.
+
+The hook reads two variables crush exports per tool call —
+`CRUSH_TOOL_INPUT_FILE_PATH` and `CRUSH_TOOL_INPUT_COMMAND` — and **exits 2**
+(block; stderr becomes the deny reason shown to the model) when:
+
+* the basename of a file path is `.env` or `.env.*`, or
+* a bash command contains a `.env` token (bounded by start, whitespace, quote,
+  `=`, or `/`).
+
+Accepted limits: the bash matcher does not catch glob forms such as `.env*` or
+`.env?` (O6), and it over-blocks harmless commands such as `echo .env`. The
+hook is belt-and-suspenders (N5); the primary control is that no `.env` file
+reaches `/workspace` and no key reaches disk.
+
+### 5.4 Entrypoint sequence
+
+`entrypoint.sh`, in order:
+
+1. `cp -a /src/. /workspace/` — `/src` is read-only; `/workspace` is the only
+   writable copy.
+2. `git remote | xargs -r -n1 git remote remove` — G3.
+3. If the tree is dirty, commit it as `sandbox: snapshot uncommitted host state`.
+4. `git tag -f sandbox-base` — the export baseline.
+5. Register an `EXIT` trap.
+6. `crush "$@"` (image `CMD` is `--yolo`).
+
+### 5.5 Export on exit
+
+The `EXIT` trap runs on clean exit, error, or Ctrl-C:
+
+1. Auto-commit any remaining changes as
+   `sandbox: auto-commit remaining changes on exit`.
+2. If `HEAD` differs from `sandbox-base`, run
+   `git bundle create /out/changes.bundle sandbox-base..HEAD`.
+3. Otherwise print "No changes committed during session" and write nothing.
+
+Host side:
+
+```bash
+git fetch sandbox-crush/.sandbox-out/changes.bundle
+git log --oneline FETCH_HEAD          # task sandbox:review
+git merge FETCH_HEAD                  # task sandbox:merge
+```
+
+## 6. Quality Gates
+
+`task check` runs inside the sandbox image against a `/work` copy of the repo.
+
+| Target | Command | Runs where |
+| :--- | :--- | :--- |
+| `lint` | `golangci-lint run ./...` (`GOOS=linux GOARCH=arm64`) | host, or in container via `check` |
+| `test` | `go test -race -count=1 ./...` | host, or in container via `check` |
+| `build:arm64` | `go build -trimpath -ldflags="-s -w" -o bin/app-linux-arm64 .` | host, or in container via `check` |
+| `mutate` | `gremlins unleash --schemata --diff` | **container only** |
+| `check` | `lint && test && build:arm64` in a `podman run` | container |
+| `verify` | `check` + `mutate` | container |
+
+`build:arm64` cross-compiles with `CGO_ENABLED=0` for the deployment target;
+this is independent of the image's own architecture.
+
+## 7. Open Items
+
+* [ ] **O1 — Unpinned tools.** `versions.env` pins the four main tools, but
+  `govulncheck`, `deadcode`, `goimports`, `goda` install at `@latest`, and no
+  download is verified against a SHA256. A rebuild can change tool versions
+  silently.
+* [ ] **O2 — Network egress.** Currently unrestricted. Options: a proxy/
+  allowlist for LLM APIs and `go mod download`, or a pre-warmed module cache
+  volume with egress blocked.
+* [ ] **O3 — Windows cross-packaging.** Unresolved whether this image should
+  also produce `windows/amd64` binaries, or whether Windows developers only ever
+  run the container via Podman Machine.
+* [ ] **O4 — Bundle retention.** `.sandbox-out/changes.bundle` is overwritten
+  each run. Decide: keep last only, or timestamp per session.
+* [ ] **O5 — Headless mode.** §5.4 supports `crush run --yolo "..."` by passing
+  args, but no Taskfile target drives it and no prompt/exit-code contract is
+  defined.
+* [ ] **O6 — Hook glob gap.** `.env*` and `.env?` bypass the bash matcher.
+
+## 8. Decisions
+
+| Decision | Rationale |
+| :--- | :--- |
+| Rootless Podman | no daemon, no root; works on Windows via Podman Machine |
+| `git bundle`, not file copy-back | atomic, inspectable, reviewable with `git log -p`; no half-applied trees |
+| Bundle from `sandbox-base`, not host `HEAD` | captures the agent's commits without touching host history |
+| `crush.json` variant in the repo | the host config's hook shells out to `pwsh`, absent from the image |
+| Skills from the resolved pstack dir | Windows junctions do not resolve across the Podman VM boundary |
+| Keys as `-e NAME=value` | no file, no env inheritance, no image layer |
+| Host-arch image, no QEMU | no emulator dependency; arm64 images are out of scope (N2) |
