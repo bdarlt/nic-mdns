@@ -28,9 +28,9 @@ Preconditions:
   `podman exec $CONTAINER ip addr add 10.71.0.5/24 dev eth1`,
   `podman exec $CONTAINER ip link set eth1 up` where `$CONTAINER` is
   `nic-mdns-verify-$LAB_RUN`.
-- `ifaces` in `main.go` lists both interfaces, so the responder opened a socket
-  for each. If it lists only `eth0`, this feature reports a failure: the code,
-  not the recipe, decides which NICs are served.
+- `config.interfaces` in `newConfig()` lists both interfaces, so the responder
+  opened a socket for each. If it lists only `eth0`, this feature reports a
+  failure: the code, not the recipe, decides which NICs are served.
 
 - **Query on the first interface.** Run
   `bash .claude/skills/verify/scripts/lab.sh query home.local`. The answer `"a"`
@@ -51,9 +51,10 @@ Preconditions:
 
 ## Gotchas
 
-- `ifaces` decides everything. With the shipped `[]string{"eth0", "wlan0"}` the
-  second interface must be named `wlan0` in the container, or this feature fails
-  for a configuration reason and the reason belongs here.
+- `config.interfaces` decides everything. With the shipped
+  `[]string{"eth0", "wlan0"}` the second interface must be named `wlan0` in the
+  container, or this feature fails for a configuration reason and the reason
+  belongs here.
 - The container's own `eth0` already has an address from podman. `launch`
   replaces it only when the interface has none, so read the actual address with
   `lab.sh doctor` rather than assuming `10.70.0.5`.

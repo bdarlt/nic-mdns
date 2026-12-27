@@ -25,7 +25,7 @@ asker's resolver accepts without further work.
 - An mDNS-aware application or library sending an A query to `224.0.0.251:5353`.
 - `avahi-resolve -n home.local`, which sends from port 5353.
 
-The published names are the keys of `vhosts` in `main.go`.
+The published names are the keys of `mdns.Config.Hosts` in `newConfig()` in `main.go`.
 
 ## Driving it with lab.sh
 
@@ -52,10 +52,11 @@ Preconditions:
   `"type_bit_map": [1]`, `"next_domain": "home.local."`, `"class": 1`,
   `"cache_flush": false`, `"ttl": 10`, no `"a"` field, and no answer of type
   28. `"question"` holds `home.local. type=28 class=0x0001`.
-- **Every published name answers.** Loop over the keys of `vhosts` and query each
+- **Every published name answers.** Loop over the keys of `mdns.Config.Hosts` and query each
   one at A and AAAA. Read the keys from source, do not retype them by hand:
-  `sed -n '/^var vhosts/,/^}/p' main.go`. Every key must return exit 0 for both
-  types. `TestVhostsMatch` also pins this in the unit suite.
+  `sed -n '/Hosts: map\[string\]struct{}{/,/^\t\t\t},/p' main.go`. Every key must
+  return exit 0 for both types. `TestVhostsMatch` also pins this in the unit
+  suite.
 - **Corroborate in the log.** Run `bash .claude/skills/verify/scripts/lab.sh logs`.
   The log holds a `query received` line for the name and a `unicast reply` line
   naming the same answer address.

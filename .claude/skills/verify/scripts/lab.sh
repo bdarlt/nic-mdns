@@ -175,7 +175,7 @@ doctor)
     fail=1
   fi
 
-  # A NIC in ifaces that the container does not create still fails socket
+  # A NIC in config.interfaces that the container does not create still fails socket
   # setup with the same message. Name the interfaces that failed, and fail the
   # doctor only when the one under test is among them.
   if in_ctr "grep -q 'socket setup failed' /lab/responder.log 2>/dev/null"; then

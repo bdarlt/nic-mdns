@@ -49,13 +49,15 @@ variable and no service discovery.
 
 ## How to run
 
-Configuration is in package-level vars in `main.go`. Edit and rebuild.
+Configuration is built once by `newConfig()` in `main.go` and passed by value
+(see [ADR-019](docs/adl/019-config-value.md)). Edit and rebuild.
 
-| Var | Meaning |
+| Field | Meaning |
 |---|---|
-| `ifaces = []string{"eth0", "wlan0"}` | which NICs to serve |
-| `vhosts` | the `.local` names to answer for, lowercase, with the trailing dot |
-| `ttl = 120` | TTL on returned `A` records |
+| `interfaces = []string{"eth0", "wlan0"}` | which NICs to serve |
+| `mdns.Hosts` | the `.local` names to answer for, lowercase, with the trailing dot |
+| `mdns.TTL = 120` | TTL on multicast answers |
+| `mdns.LegacyTTL = 10` | TTL cap on legacy unicast answers (RFC 6762 §6.7) |
 | `mcastAddr` | the group, `224.0.0.251:5353` |
 
 Build on the target and run it directly:
@@ -145,21 +147,23 @@ catches a goroutine per interface that never exits. Tests build real packets wit
 `miekg/dns` rather than mocking the parser.
 
 Any fix driven by an RFC 6762 clause needs a failing test first, citing the
-clause, and a matching entry in `citationIndex` in
-[`conformance_linux_test.go`](./conformance_linux_test.go). The harness fails when
-an indexed clause lacks a `§` reference or a `MUST`/`SHOULD`/`MAY` keyword.
+clause, and a matching entry in `rfctest.Index` in
+[`internal/rfctest/rfctest.go`](./internal/rfctest/rfctest.go). The harness fails
+when an indexed clause lacks a `§` reference or a `MUST`/`SHOULD`/`MAY` keyword.
 
 ## Repository layout
 
 | Path | What lives there |
 |---|---|
-| `main.go` | the whole responder, one package |
-| `*_linux_test.go` | conformance and behaviour tests |
+| `main.go` | startup wiring, sockets, and the per-NIC listener loop |
+| `internal/mdns/` | pure DNS reply shaping (`Config`, `Match`, `BuildResponse`) |
+| `internal/rfctest/` | the shared RFC 6762 citation index |
+| `*_linux_test.go` | conformance, handler, loop, socket and equivalence tests |
+| `testdata/equiv/` | the pre-refactor wire capture the equivalence test replays |
 | `deploy/` | systemd unit and deployment guide |
-| `docs/adl/` | architecture decision records, including why config is static today |
+| `docs/adl/` | architecture decision records |
 | `docs/gotchas.md` | the Linux deployment checklist |
 | `.claude/skills/verify/` | the scripted end-to-end proof |
-| `gemini-main.nogo` | an abandoned draft, not compiled; the suffix keeps `go build` away from it |
 
 ## License
 

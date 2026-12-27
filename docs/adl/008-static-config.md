@@ -1,11 +1,13 @@
 # ADR-008: Static configuration in package-level vars
 
-- Status: Accepted (Adopted — accepted limitation)
+- Status: Superseded by ADR-019
 - Date: 2026-12-06
 
 ## Status
 
-Accepted (accepted limitation)
+Superseded by [ADR-019](019-config-value.md). Configuration stays static — no
+config file, no env, no discovery — but it is now a value built by
+`newConfig()` and passed down, not package-level vars.
 
 ## Context
 
