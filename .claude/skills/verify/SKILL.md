@@ -5,7 +5,7 @@ description: Drive nic-mdns, the per-interface mDNS responder, end to end on Lin
 
 # Verify nic-mdns
 
-nic-mdns answers IPv4 mDNS queries on every interface listed in `ifaces`,
+nic-mdns answers IPv4 mDNS queries on every interface listed in `config.interfaces`,
 replying with the querier's own NIC address. It builds only for Linux and its
 socket options need `CAP_NET_RAW`, so it cannot be launched on this Windows
 checkout. Every step below runs inside a disposable Linux container through
@@ -46,7 +46,7 @@ what `launch` waits for before it returns. `launch` is idempotent: if the
 responder from this run is still alive it says so and returns.
 
 What launch does that the target host will not: it creates `eth0` as a dummy
-device with a fixed address `10.70.0.5/24`. Names in `ifaces` that the container
+device with a fixed address `10.70.0.5/24`. Names in `config.interfaces` that the container
 does not create, `wlan0` today, fail socket setup and log
 `msg="socket setup failed" iface=wlan0`. That is expected here and is not a
 failure of the interface under test.

@@ -33,7 +33,7 @@ getent hosts home.local        # the real test; requires libnss-mdns
 ```
 
 Startup output should show one `level=INFO msg=listening` line per interface in
-`ifaces`, each with that NIC's IPv4 address.
+`config.interfaces`, each with that NIC's IPv4 address.
 
 ## When it does not work
 

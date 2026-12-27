@@ -10,10 +10,11 @@
 //   - Queries arriving on wlan0 are answered with wlan0's IPv4 address (such as 192.168.65.1).
 //   - Queries arriving on eth0 are answered with eth0's current IPv4 address (such as 192.168.1.X).
 //
-// A, AAAA, and ANY queries for names in [vhosts] are answered; other queries
-// and response packets are ignored. The host is authoritative for IPv4 only, so
-// an AAAA query is answered with an NSEC record asserting that no IPv6 address
-// exists rather than with silence.
+// A, AAAA, and ANY queries for names in the configured host set are
+// answered; other queries and response packets are ignored. The host is
+// authoritative for IPv4 only, so an AAAA query is answered with an NSEC
+// record asserting that no IPv6 address exists rather than with silence.
+// The reply shaping lives in package internal/mdns.
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"nic-mdns/internal/mdns"
 	"os"
 	"strings"
 	"sync"
@@ -41,41 +43,46 @@ const (
 	// mcastIP is the IPv4 mDNS multicast group address without port.
 	mcastIP = "224.0.0.251"
 
-	// ttl is the DNS record time-to-live in seconds for returned A records.
-	ttl = 120
-
-	// legacyTTL caps the TTL for legacy unicast responses (RFC 6762 section
-	// 6.7), because one-shot resolvers do not implement mDNS cache coherency.
-	legacyTTL = 10
-
 	// mdnsMaxMsgSize is the largest mDNS message RFC 6762 section 17 permits.
 	// A datagram larger than the receive buffer is truncated by the kernel and
 	// reported as a zero-length remainder, so the buffer must cover the maximum.
 	mdnsMaxMsgSize = 9000
 )
 
-// ifaces lists the network interfaces that listen for mDNS queries and answer
-// with their own local IPv4 address.
-var ifaces = []string{"eth0", "wlan0"}
-
 // logLevel is the minimum severity emitted by the default [slog.Logger]. It is
 // set from the -log-level flag at startup and re-read for every record.
 var logLevel = new(slog.LevelVar)
 
-// vhosts defines the lowercase fully-qualified .local hostnames (including a
-// trailing dot) answered by this responder.
-var vhosts = map[string]struct{}{
-	"home.local.":    {},
-	"status.local.":  {},
-	"admin.local.":   {},
-	"kiwix.local.":   {},
-	"git.local.":     {},
-	"books.local.":   {},
-	"book.local.":    {},
-	"abs.local.":     {},
-	"glances.local.": {},
-	"audio.local.":   {},
-	"kavita.local.":  {},
+// config is the whole static configuration of the responder, built once in
+// main and passed by value to every listener.
+type config struct {
+	interfaces []string
+	mdns       mdns.Config
+}
+
+// newConfig returns the default configuration: the interfaces to serve and
+// the names/TTLs the reply shaping uses.
+func newConfig() config {
+	return config{
+		interfaces: []string{"eth0", "wlan0"},
+		mdns: mdns.Config{
+			Hosts: map[string]struct{}{
+				"home.local.":    {},
+				"status.local.":  {},
+				"admin.local.":   {},
+				"kiwix.local.":   {},
+				"git.local.":     {},
+				"books.local.":   {},
+				"book.local.":    {},
+				"abs.local.":     {},
+				"glances.local.": {},
+				"audio.local.":   {},
+				"kavita.local.":  {},
+			},
+			TTL:       120,
+			LegacyTTL: 10,
+		},
+	}
 }
 
 // getInterfaceIPv4 returns the first IPv4 address assigned to name.
@@ -231,53 +238,158 @@ func joinMcastGroup(fd int, ifname string, group net.IP, ifindex int32) error {
 	})
 }
 
+// socketOpener opens the multicast socket for an interface. It is a type so a
+// test can substitute a loopback socket.
+type socketOpener func(ifname string) (*net.UDPConn, error)
+
+// interfaceIPFunc returns the first IPv4 address on an interface. It is a type
+// so a test can substitute a fixed address or an error.
+type interfaceIPFunc func(name string) (net.IP, error)
+
+// udpWriter is the part of [*net.UDPConn] the handler uses: writing one reply
+// to an address. A test can supply a recording fake.
+type udpWriter interface {
+	WriteToUDP(b []byte, addr *net.UDPAddr) (int, error)
+}
+
+// listener is one interface's receive-and-reply loop, with its kernel-facing
+// dependencies injected so tests can run the loop and handler without a
+// multicast socket.
+type listener struct {
+	cfg    config
+	ifname string
+	dst    *net.UDPAddr
+
+	open  socketOpener
+	ipOf  interfaceIPFunc
+	sleep func(context.Context, time.Duration) // nil means time.Sleep
+}
+
+// listenContext is the context [listenInterface] runs with. It is a package
+// variable so a test can substitute a cancelled context and observe the
+// wrapper return; production leaves it as [context.Background]. ADR-010 will
+// replace it with a signal-derived context.
+var listenContext = context.Background()
+
 // listenInterface runs a receive-and-reply loop for ifname until wg is done
 // or the process exits.
 //
-// Each datagram is handled by [handleDatagram], which re-resolves the address
-// per query so DHCP changes take effect without restarting the service. Socket
-// read errors reopen the socket via [openMcastSocket].
-func listenInterface(ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
+// It is the production wrapper around [listener.run]: it wires the real
+// socket opener and IPv4 lookup and runs with [listenContext]. Tests call run
+// directly with fakes.
+func listenInterface(cfg config, ifname string, dst *net.UDPAddr, wg *sync.WaitGroup) {
 	defer wg.Done()
 
+	l := &listener{
+		cfg:    cfg,
+		ifname: ifname,
+		dst:    dst,
+		open:   openMcastSocket,
+		ipOf:   getInterfaceIPv4,
+	}
+	l.run(listenContext)
+}
+
+// wait sleeps for d unless ctx is cancelled first. A nil sleep function means
+// [time.Sleep]; the production sleep honours cancellation so a shutdown during
+// a retry backoff is prompt.
+func (l *listener) wait(ctx context.Context, d time.Duration) {
+	if l.sleep != nil {
+		l.sleep(ctx, d)
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// run is the receive-and-reply loop. It returns when ctx is cancelled.
+//
+// Each datagram is handled by [listener.handle], which re-resolves the
+// interface address per query so DHCP changes take effect without restarting
+// the service. A socket setup error retries after 5s, a read error closes and
+// reopens the socket after 2s; both delays honour ctx.
+func (l *listener) run(ctx context.Context) {
 	for {
-		conn, err := openMcastSocket(ifname)
+		if ctx.Err() != nil {
+			return
+		}
+
+		conn, err := l.open(l.ifname)
 		if err != nil {
-			slog.Warn("socket setup failed", "iface", ifname, "err", err, "retry_in", "5s")
-			time.Sleep(5 * time.Second)
+			slog.Warn("socket setup failed", "iface", l.ifname, "err", err, "retry_in", "5s")
+			l.wait(ctx, 5*time.Second)
 			continue
 		}
 
-		if curIP, err := getInterfaceIPv4(ifname); err == nil {
-			slog.Info("listening", "iface", ifname, "addr", mcastAddr, "ip", curIP)
+		if curIP, err := l.ipOf(l.ifname); err == nil {
+			slog.Info("listening", "iface", l.ifname, "addr", mcastAddr, "ip", curIP)
 		} else {
-			slog.Info("listening", "iface", ifname, "addr", mcastAddr, "ip", "none")
+			slog.Info("listening", "iface", l.ifname, "addr", mcastAddr, "ip", "none")
 		}
 
-		buf := make([]byte, mdnsMaxMsgSize)
-		for {
-			n, _, flags, src, err := conn.ReadMsgUDP(buf, nil)
-			if err != nil {
-				slog.Warn("read error", "iface", ifname, "err", err, "retry_in", "2s")
-				// The socket is being discarded for a read error; a failure to
-				// close it is not what the operator needs to see.
-				_ = conn.Close()
-				time.Sleep(2 * time.Second)
-				break
-			}
-
-			handleDatagram(conn, ifname, dst, src, buf[:n], flags)
-		}
+		l.readLoop(ctx, conn)
 	}
+}
+
+// readLoop reads datagrams from conn until a read error or ctx cancellation.
+// On return it closes conn: a read error discards the socket, and a cancelled
+// context closes it to unblock the read.
+func (l *listener) readLoop(ctx context.Context, conn *net.UDPConn) {
+	// Close the socket when ctx is cancelled so a blocked ReadMsgUDP returns.
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
+	defer close(done)
+
+	buf := make([]byte, mdnsMaxMsgSize)
+	for {
+		n, _, flags, src, err := conn.ReadMsgUDP(buf, nil)
+		if err != nil {
+			if ctx.Err() != nil {
+				_ = conn.Close()
+				return
+			}
+			slog.Warn("read error", "iface", l.ifname, "err", err, "retry_in", "2s")
+			// The socket is being discarded for a read error; a failure to
+			// close it is not what the operator needs to see.
+			_ = conn.Close()
+			l.wait(ctx, 2*time.Second)
+			return
+		}
+
+		l.handle(conn, src, buf[:n], flags)
+	}
+}
+
+// handle answers one received datagram. It is the method form tests use.
+func (l *listener) handle(w udpWriter, src *net.UDPAddr, packet []byte, flags int) {
+	handleDatagramWith(l.cfg, w, l.ifname, l.dst, src, packet, flags, l.ipOf)
 }
 
 // handleDatagram answers one received datagram, packet, which holds n bytes
 // from src on ifname.
 //
-// It is separate from [listenInterface] so the lifecycle loop stays a lifecycle
-// loop: everything between a successful read and the reply lives here, and the
-// caller decides what a read error means.
-func handleDatagram(conn *net.UDPConn, ifname string, dst, src *net.UDPAddr, packet []byte, flags int) {
+// It is the free-function form of [listener.handle] so the existing call
+// shape survives; both share [handleDatagramWith].
+func handleDatagram(cfg config, w udpWriter, ifname string, dst, src *net.UDPAddr, packet []byte, flags int) {
+	handleDatagramWith(cfg, w, ifname, dst, src, packet, flags, getInterfaceIPv4)
+}
+
+// handleDatagramWith is the single body behind [handleDatagram] and
+// [listener.handle].
+func handleDatagramWith(
+	cfg config, w udpWriter, ifname string, dst, src *net.UDPAddr,
+	packet []byte, flags int, ipOf interfaceIPFunc,
+) {
 	// MSG_TRUNC reports silent data loss, not an out-of-bounds read. The kernel
 	// cannot write past buf, so there is no overrun risk; but when a datagram
 	// exceeds mdnsMaxMsgSize it copies a prefix, sets this flag, and returns no
@@ -311,7 +423,7 @@ func handleDatagram(conn *net.UDPConn, ifname string, dst, src *net.UDPAddr, pac
 	}
 
 	// Re-read the IPv4 address per query so DHCP changes on eth0 take effect immediately.
-	ip4, err := getInterfaceIPv4(ifname)
+	ip4, err := ipOf(ifname)
 	if err != nil || ip4 == nil {
 		slog.Debug("no IPv4 address, skipping", "iface", ifname, "err", err)
 		return
@@ -319,9 +431,15 @@ func handleDatagram(conn *net.UDPConn, ifname string, dst, src *net.UDPAddr, pac
 
 	// Collect the questions this responder is authoritative for before building
 	// a response, because the two response shapes differ in ID, Question
-	// Section, class and TTL.
-	matched, normalised, unicastRequested := matchQuestions(msg)
-	if len(matched) == 0 {
+	// Section, class and TTL. The "name not configured" line moved out of the
+	// pure package to here, where the question is still available.
+	for _, q := range msg.Question {
+		if _, ok := cfg.mdns.Hosts[strings.ToLower(q.Name)]; !ok {
+			slog.Debug("name not configured", "name", strings.ToLower(q.Name))
+		}
+	}
+	m := cfg.mdns.Match(msg)
+	if len(m.Matched) == 0 {
 		return
 	}
 
@@ -330,7 +448,7 @@ func handleDatagram(conn *net.UDPConn, ifname string, dst, src *net.UDPAddr, pac
 	// 5353 is a full mDNS participant and gets the multicast shape, unicast only
 	// if it set the QU bit (section 5.4).
 	legacy := src.Port != 5353
-	resp := buildResponse(msg, matched, normalised, ip4, legacy)
+	resp := cfg.mdns.BuildResponse(msg, m, ip4, legacy)
 
 	rawResp, err := resp.Pack()
 	if err != nil {
@@ -338,7 +456,7 @@ func handleDatagram(conn *net.UDPConn, ifname string, dst, src *net.UDPAddr, pac
 		return
 	}
 	to := dst
-	if legacy || unicastRequested {
+	if legacy || m.Unicast {
 		slog.Debug("unicast reply", "iface", ifname, "to", src, "legacy", legacy,
 			"answer", ip4, "answers", len(resp.Answer))
 		to = src
@@ -346,138 +464,13 @@ func handleDatagram(conn *net.UDPConn, ifname string, dst, src *net.UDPAddr, pac
 		slog.Debug("multicast reply", "iface", ifname, "to", dst,
 			"answer", ip4, "answers", len(resp.Answer))
 	}
-	if _, err := conn.WriteToUDP(rawResp, to); err != nil {
+	if _, err := w.WriteToUDP(rawResp, to); err != nil {
 		slog.Warn("write failed", "iface", ifname, "to", to, "err", err)
 	}
 }
 
-// matchQuestions returns the questions this responder will answer, and
-// whether any of them requested a unicast reply.
-//
-// A question matches when its name is in [vhosts] (compared lowercase), its
-// class is IN or ANY, and its type is A, AAAA, or ANY. The returned questions
-// are normalised: the QU bit cleared so class comparisons and answer generation
-// see the real class. The caller's [dns.Question] values are never mutated.
-//
-// The normalised slice is what [buildResponse] uses to build answers. The
-// original slice is what a legacy unicast response echoes, because RFC 6762
-// section 6.7 requires that response to repeat the question exactly as it was
-// received, including the querier's top qclass bit (section 5.4,
-// section 18.12).
-func matchQuestions(msg *dns.Msg) (original, normalised []dns.Question, unicast bool) {
-	for _, q := range msg.Question {
-		qname := strings.ToLower(q.Name)
-		if _, ok := vhosts[qname]; !ok {
-			slog.Debug("name not configured", "name", qname)
-			continue
-		}
-		// Top bit of Qclass requests a unicast reply (RFC 6762 section 5.4).
-		if q.Qclass&0x8000 != 0 {
-			unicast = true
-		}
-
-		candidate := q
-		// Strip the QU bit on a copy so class comparison sees the real class.
-		if candidate.Qclass &= 0x7fff; candidate.Qclass != dns.ClassINET && candidate.Qclass != dns.ClassANY {
-			continue
-		}
-		if candidate.Qtype == dns.TypeA || candidate.Qtype == dns.TypeAAAA ||
-			candidate.Qtype == dns.TypeANY {
-			original = append(original, q)
-			normalised = append(normalised, candidate)
-		}
-	}
-
-	return original, normalised, unicast
-}
-
-// buildResponse builds the reply for the matched questions.
-//
-// It produces one of the two shapes RFC 6762 requires:
-//
-//   - multicast shape: ID 0, no Question Section (section 18.1, section 6),
-//     cache-flush bit set (section 10.2), TTL [ttl].
-//   - legacy unicast shape: repeats the query ID and questions, clears the
-//     cache-flush bit, and caps the TTL at 10 seconds (section 6.7).
-//
-// A QU question from a full mDNS participant is a unicast delivery of the
-// multicast shape, not a legacy response: section 5.4 states that unicast
-// replies follow the same packet generation rules as multicast replies,
-// including the cache-flush bit.
-//
-// Each matched question contributes the records the name actually has: an A
-// record for an A or ANY question, and an NSEC negative answer for an AAAA or
-// ANY question (see [nsecNoIPv6]).
-func buildResponse(query *dns.Msg, original, matched []dns.Question, ip4 net.IP, legacy bool) *dns.Msg {
-	resp := new(dns.Msg)
-	resp.Response = true
-	resp.Opcode = query.Opcode
-	resp.Rcode = dns.RcodeSuccess
-	resp.Authoritative = true
-	// RFC 6762 section 18.7: the Recursion Available bit MUST be zero on
-	// transmission. It is deliberately not copied from the query, and
-	// RecursionDesired is not copied either (section 18.6).
-
-	class := uint16(dns.ClassINET | 0x8000)
-	recordTTL := uint32(ttl)
-	if legacy {
-		resp.Id = query.Id
-		// Echo the questions exactly as received (section 6.7); matched is
-		// normalised and would drop the querier's QU bit.
-		resp.Question = original
-		class = dns.ClassINET
-		recordTTL = min(recordTTL, legacyTTL)
-	}
-	// Multicast shape: ID 0 and no Question Section.
-
-	// An A question yields one record; an AAAA question yields one NSEC and an
-	// ANY question yields both (section 6.5: MUST respond with *ALL* of its
-	// records that match the query). One slot per question covers the A and
-	// AAAA cases; the ANY case grows by one.
-	resp.Answer = make([]dns.RR, 0, len(matched))
-	for _, q := range matched {
-		if q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY {
-			resp.Answer = append(resp.Answer, &dns.A{
-				Hdr: dns.RR_Header{
-					Name:   q.Name,
-					Rrtype: dns.TypeA,
-					Class:  class,
-					Ttl:    recordTTL,
-				},
-				A: ip4.To4(),
-			})
-		}
-		if q.Qtype == dns.TypeAAAA || q.Qtype == dns.TypeANY {
-			resp.Answer = append(resp.Answer, nsecNoIPv6(q.Name, class, recordTTL))
-		}
-	}
-	return resp
-}
-
-// nsecNoIPv6 builds the negative answer RFC 6762 section 6.1 requires for a
-// name that has an address record for IPv4 but none for IPv6.
-//
-// The Type Bit Map lists A and nothing else. Section 6.1 also says a
-// synthesized Multicast DNS NSEC record MUST NOT have the NSEC bit set in the
-// Type Bit Map, which is how a querier tells it from a conventional signed
-// NSEC record. The Next Domain Name field repeats the record's own name, the
-// restricted form section 6.1 describes, and the TTL is the caller's so the
-// negative cache lifetime matches the address record it stands in for.
-func nsecNoIPv6(name string, class uint16, recordTTL uint32) *dns.NSEC {
-	return &dns.NSEC{
-		Hdr: dns.RR_Header{
-			Name:   name,
-			Rrtype: dns.TypeNSEC,
-			Class:  class,
-			Ttl:    recordTTL,
-		},
-		NextDomain: name,
-		TypeBitMap: []uint16{dns.TypeA},
-	}
-}
-
 // main resolves [mcastAddr] and starts a [listenInterface] goroutine for each
-// interface in [ifaces]. The -log-level flag sets the minimum log severity.
+// configured interface. The -log-level flag sets the minimum log severity.
 func main() {
 	level := flag.String("log-level", "info", "minimum log level: debug, info, warn, or error")
 	flag.Parse()
@@ -494,10 +487,11 @@ func main() {
 		log.Fatalf("resolve multicast addr: %v", err)
 	}
 
+	cfg := newConfig()
 	var wg sync.WaitGroup
-	for _, iface := range ifaces {
+	for _, iface := range cfg.interfaces {
 		wg.Add(1)
-		go listenInterface(iface, dst, &wg)
+		go listenInterface(cfg, iface, dst, &wg)
 	}
 	wg.Wait()
 }

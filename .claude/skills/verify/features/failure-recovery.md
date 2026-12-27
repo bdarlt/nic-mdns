@@ -27,7 +27,7 @@ Preconditions:
   `build`, then create the container without launching:
   `podman run -d --name nic-mdns-verify-$LAB_RUN --cap-add NET_RAW --mount ...`.
   Prefer to let `launch` create it after the interface work below.
-- `ifaces` in `main.go` names an interface that does not exist yet.
+- `config.interfaces` in `newConfig()` names an interface that does not exist yet.
 
 - **Setup failure is logged and retried.** Start the responder while `eth0` is
   absent. The log holds `socket setup failed` for it with `retry_in=5s`, more than

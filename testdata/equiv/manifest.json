@@ -1,0 +1,98 @@
+{
+  "source_commit": "286ec2f6271c4c1b86db0825738d5243d1cf21b5dc474e269b0ed276ed62bd1b",
+  "cases": [
+    {
+      "case": "a-multicast",
+      "desc": "A query from port 5353",
+      "src_port": 5353,
+      "packet_hex": "12340000000100000000000004686f6d65056c6f63616c0000010001",
+      "target": "224.0.0.251:5353",
+      "reply_hex": "00008400000000010000000004686f6d65056c6f63616c0000018001000000780004ac15ec7c",
+      "no_reply": false
+    },
+    {
+      "case": "a-legacy",
+      "desc": "A query from an ephemeral port",
+      "src_port": 0,
+      "packet_hex": "12340000000100000000000004686f6d65056c6f63616c0000010001",
+      "target": "172.21.236.124:36592",
+      "reply_hex": "12348400000100010000000004686f6d65056c6f63616c000001000104686f6d65056c6f63616c00000100010000000a0004ac15ec7c",
+      "no_reply": false
+    },
+    {
+      "case": "aaaa-multicast",
+      "desc": "AAAA query from port 5353",
+      "src_port": 5353,
+      "packet_hex": "12340000000100000000000004686f6d65056c6f63616c00001c0001",
+      "target": "224.0.0.251:5353",
+      "reply_hex": "00008400000000010000000004686f6d65056c6f63616c00002f800100000078000f04686f6d65056c6f63616c00000140",
+      "no_reply": false
+    },
+    {
+      "case": "aaaa-legacy",
+      "desc": "AAAA query from an ephemeral port",
+      "src_port": 0,
+      "packet_hex": "12340000000100000000000004686f6d65056c6f63616c00001c0001",
+      "target": "172.21.236.124:37601",
+      "reply_hex": "12348400000100010000000004686f6d65056c6f63616c00001c000104686f6d65056c6f63616c00002f00010000000a000f04686f6d65056c6f63616c00000140",
+      "no_reply": false
+    },
+    {
+      "case": "any-multicast",
+      "desc": "ANY query from port 5353",
+      "src_port": 5353,
+      "packet_hex": "12340000000100000000000004686f6d65056c6f63616c0000ff0001",
+      "target": "224.0.0.251:5353",
+      "reply_hex": "00008400000000020000000004686f6d65056c6f63616c0000018001000000780004ac15ec7c04686f6d65056c6f63616c00002f800100000078000f04686f6d65056c6f63616c00000140",
+      "no_reply": false
+    },
+    {
+      "case": "any-legacy",
+      "desc": "ANY query from an ephemeral port",
+      "src_port": 0,
+      "packet_hex": "12340000000100000000000004686f6d65056c6f63616c0000ff0001",
+      "target": "172.21.236.124:40112",
+      "reply_hex": "12348400000100020000000004686f6d65056c6f63616c0000ff000104686f6d65056c6f63616c00000100010000000a0004ac15ec7c04686f6d65056c6f63616c00002f00010000000a000f04686f6d65056c6f63616c00000140",
+      "no_reply": false
+    },
+    {
+      "case": "qu-multicast",
+      "desc": "QU query from port 5353",
+      "src_port": 5353,
+      "packet_hex": "12340000000100000000000004686f6d65056c6f63616c0000018001",
+      "target": "172.21.236.124:5353",
+      "reply_hex": "00008400000000010000000004686f6d65056c6f63616c0000018001000000780004ac15ec7c",
+      "no_reply": false
+    },
+    {
+      "case": "qu-legacy",
+      "desc": "QU query from an ephemeral port",
+      "src_port": 0,
+      "packet_hex": "12340000000100000000000004686f6d65056c6f63616c0000018001",
+      "target": "172.21.236.124:41683",
+      "reply_hex": "12348400000100010000000004686f6d65056c6f63616c000001800104686f6d65056c6f63616c00000100010000000a0004ac15ec7c",
+      "no_reply": false
+    },
+    {
+      "case": "unknown-name",
+      "desc": "unknown name, no reply",
+      "src_port": 0,
+      "packet_hex": "123400000001000000000000056f74686572056c6f63616c0000010001",
+      "no_reply": true
+    },
+    {
+      "case": "response-packet",
+      "desc": "response packet, no reply",
+      "src_port": 5353,
+      "packet_hex": "00008000000100000000000004686f6d65056c6f63616c0000010001",
+      "no_reply": true
+    },
+    {
+      "case": "malformed",
+      "desc": "malformed bytes, no reply",
+      "src_port": 0,
+      "packet_hex": "0001ff7f8002",
+      "no_reply": true
+    }
+  ]
+}

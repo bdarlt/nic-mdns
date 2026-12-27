@@ -101,6 +101,6 @@ record: its `TypeBitMap` is `{A}` only, because §6.1 also says such a record
 MUST NOT have the `NSEC` bit set.
 
 A `name not configured` line means the query reached the responder but the name is
-not in `vhosts` — check that the key is lowercase and ends with a trailing dot,
+not in `mdns.Config.Hosts` — check that the key is lowercase and ends with a trailing dot,
 which `TestVhostsMatch` enforces.
 

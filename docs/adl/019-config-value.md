@@ -46,4 +46,4 @@ point.
 ## Relations
 
 Supersedes [ADR-008](008-static-config.md). See
-[ADR-019](019-mdns-linux-tag.md) for the build tag on the extracted package.
+[ADR-020](020-mdns-linux-tag.md) for the build tag on the extracted package.
