@@ -140,20 +140,37 @@ reaches `/workspace` and no key reaches disk.
 1. `cp -a /src/. /workspace/` — `/src` is read-only; `/workspace` is the only
    writable copy.
 2. `git remote | xargs -r -n1 git remote remove` — G3.
-3. If the tree is dirty, commit it as `sandbox: snapshot uncommitted host state`.
-4. `git tag -f sandbox-base` — the export baseline.
-5. Register an `EXIT` trap.
-6. `crush "$@"` (image `CMD` is `--yolo`).
+3. Record `base=$(git rev-parse HEAD)` and `git tag -f sandbox-base "$base"`
+   — the export baseline, pinned to the host commit.
+4. Register an `EXIT` trap.
+5. `crush "$@"` (image `CMD` is `--yolo`).
+
+`sandbox-base` is the host commit `HEAD` points at, even when the tree is
+dirty. A dirty tree is not snapshotted as a commit: a container-only commit
+would be a prerequisite the host repo cannot satisfy, so `git fetch` would
+reject the whole bundle. Uncommitted host edits stay uncommitted in
+`/workspace` and ride along in the exit auto-commit on top of that baseline.
 
 ### 5.5 Export on exit
 
-The `EXIT` trap runs on clean exit, error, or Ctrl-C:
+The `EXIT` trap runs on clean exit, error, or Ctrl-C, and preserves the exit
+code of `crush`:
 
 1. Auto-commit any remaining changes as
    `sandbox: auto-commit remaining changes on exit`.
-2. If `HEAD` differs from `sandbox-base`, run
-   `git bundle create /out/changes.bundle sandbox-base..HEAD`.
-3. Otherwise print "No changes committed during session" and write nothing.
+2. If `HEAD` is still `$base`, print "No changes committed during session"
+   and write nothing.
+3. If `$base` is no longer an ancestor of `HEAD` (the agent rewrote history,
+   e.g. `git reset --hard` past the baseline, `git commit --amend`, or an
+   orphan branch), print an error, export nothing, and exit 1. A bundle
+   built from it would carry a prerequisite the host cannot satisfy.
+4. Otherwise run `git bundle create /out/changes.bundle "$base"..HEAD`, then
+   `git bundle verify` on it. Verification failure exits 1.
+
+The bundle prerequisite is `$base`, a commit the host repo already has, so
+`git fetch` succeeds on the host even if the host advanced while the session
+ran. The baseline is a shell variable, not the tag, so deleting or moving
+`sandbox-base` inside the container cannot change what gets exported.
 
 Host side:
 
@@ -205,6 +222,8 @@ this is independent of the image's own architecture.
 | Rootless Podman | no daemon, no root; works on Windows via Podman Machine |
 | `git bundle`, not file copy-back | atomic, inspectable, reviewable with `git log -p`; no half-applied trees |
 | Bundle from `sandbox-base`, not host `HEAD` | captures the agent's commits without touching host history |
+| Refuse a bundle when `sandbox-base` is not an ancestor of `HEAD` | a rewritten baseline is a prerequisite the host cannot satisfy; an empty or un-fetchable bundle is worse than a loud failure |
+| Baseline is the host `HEAD` commit, never a container-only snapshot | a snapshot commit is a bundle prerequisite the host cannot satisfy; `git fetch` rejects the bundle |
 | `crush.json` variant in the repo | the host config's hook shells out to `pwsh`, absent from the image |
 | Skills from the resolved pstack dir | Windows junctions do not resolve across the Podman VM boundary |
 | Keys as `-e NAME=value` | no file, no env inheritance, no image layer |
