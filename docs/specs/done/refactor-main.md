@@ -1,8 +1,8 @@
 # Spec: Extract DNS shaping, inject config, test the listener trio
 
-Status: draft, not implemented. Written before any code change. Single source
-of truth for this refactor: the decisions, evidence, edges, and gates below
-are all in this file.
+Status: implemented. Written before any code change. Single source of truth
+for this refactor: the decisions, evidence, edges, and gates below are all in
+this file.
 
 ## Goal
 

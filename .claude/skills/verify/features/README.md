@@ -10,9 +10,9 @@ index, then use the matching feature file as the recipe. Every step runs through
   `--cap-add NET_RAW`, because `SO_BINDTODEVICE` needs it.
 - The interface under test exists in the container with an IPv4 address. `launch`
   creates `eth0` as a dummy device at `10.70.0.5/24`.
-- `ifaces` in `main.go` names `wlan0`, which the container does not create. Its
-  `socket setup failed` warning is expected and never counts as a failure of the
-  interface under test.
+- `config.interfaces` in `newConfig()` names `wlan0`, which the container does not
+  create. Its `socket setup failed` warning is expected and never counts as a
+  failure of the interface under test.
 - `bash .claude/skills/verify/scripts/lab.sh doctor` exits 0.
 - Never drive a responder this run did not launch.
 

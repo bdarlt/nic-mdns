@@ -28,6 +28,11 @@ if ($envFlags.Count -eq 0) {
     throw 'No crush/* API keys found in Windows Credential Manager.'
 }
 
+$envFlags += @('-e', 'LANG=C.UTF-8')
+$envFlags += @('-e', 'LC_CTYPE=C.UTF-8')
+$envFlags += @('-e', 'TERM=xterm-256color')
+$envFlags += @('-e', 'COLORTERM=truecolor')
+
 $outDir = Join-Path $sbx '.sandbox-out'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
@@ -37,6 +42,7 @@ $runArgs = @('run', '-it', '--rm') + $envFlags + @(
     '-v', "${sbx}/crush.json:/root/.config/crush/crush.json:ro",
     '-v', "$HOME/.local/share/open-pstack/pstack/skills:/root/.config/crush/skills:ro",
     '-v', 'crush-go-mod:/go/pkg/mod',
+    
     '-v', 'crush-go-build:/root/.cache/go-build',
     'crush-go-sandbox', '--yolo'
 )

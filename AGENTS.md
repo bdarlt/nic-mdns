@@ -1,8 +1,10 @@
 # AGENTS.md
 
 nic-mdns: small Linux-only Go mDNS responder, answers `.local` names per-NIC
-(query on `eth0` answered with `eth0`'s own IPv4). Single `package main` in
-`main.go`; RFC 6762 conformance lives in `conformance_linux_test.go`.
+(query on `eth0` answered with `eth0`'s own IPv4). `package main` in `main.go`
+wires sockets and the listener loop; pure DNS reply shaping is
+`internal/mdns`. RFC 6762 conformance lives in `conformance_linux_test.go` and
+`listener_linux_test.go`, citing clauses from `internal/rfctest`.
 
 ## Non-negotiable
 
@@ -72,27 +74,33 @@ Every fix driven by RFC 6762 follows this, without exception:
    `citation` field.
 2. Run it and confirm it fails **for the stated reason**, not a compile error.
 3. Only then change `main.go`.
-4. Every cited clause must exist in `citationIndex`
-   (`conformance_linux_test.go`); `TestHarness` fails the build otherwise.
+4. Every cited clause must exist in `rfctest.Index`
+   (`internal/rfctest/rfctest.go`); `rfctest.Require` fails the test otherwise.
    `MUST` violations fail the build; `SHOULD` deviations are documented in
    `docs/adl/` and recorded on the `bd` issue.
 5. Golden files in `testdata/` are derived from the RFC or an independent
-   implementation (`dig`, `avahi-resolve`), never from running the code under
-   test.
+   implementation (`dig`, `avahi-resolve`), or from the pre-refactor wire
+   capture, never from running the code under test in the same run.
 
 ## Architecture
 
-- `main()` spawns one `listenInterface` goroutine per entry in the `ifaces`
-  package var, then blocks on a `sync.WaitGroup`.
-- `listenInterface` owns the per-NIC loop: `openMcastSocket` sets
-  `SO_REUSEPORT` + `SO_BINDTODEVICE` (needs root / `CAP_NET_RAW`), joins group
-  `224.0.0.251:5353` via `IPMreqn` (falls back to `IPMreq`), re-resolves the
-  NIC IPv4 per query so DHCP changes need no restart, and answers `A` with an
-  authoritative record and `AAAA` with an `NSEC` negative answer (RFC 6762
-  §6.1, synthesized: `TypeBitMap` = `{dns.TypeA}`, no `NSEC` bit set). `ANY`
-  returns both (§6.5). Other types intentionally unimplemented.
-- Config is package vars in `main.go` on purpose (no flags/env/files):
-  `ifaces`, `vhosts` (lowercase FQDNs with trailing dot), `ttl = 120`.
+- `main()` builds one `config` with `newConfig()` and spawns one
+  `listenInterface` goroutine per entry in `config.interfaces`, then blocks on
+  a `sync.WaitGroup`. Config is a value, not package vars (ADR-019); `logLevel`
+  stays a package var because `*slog.LevelVar` is shared with the flag parser.
+- `internal/mdns` is pure reply shaping: `Config` owns `Hosts`, `TTL`, and
+  `LegacyTTL`; `Match` selects questions and the `BuildResponse` method builds
+  the multicast or legacy shape. No sockets, no globals, no logging. The
+  `linux` build tag matches the rest of the repo (ADR-020).
+- `listenInterface` wraps `listener.run` with `openMcastSocket` and
+  `getInterfaceIPv4`; `listener.handle` (behind free `handleDatagram`) answers
+  one datagram. `openMcastSocket` sets `SO_REUSEPORT` + `SO_BINDTODEVICE` (needs
+  root / `CAP_NET_RAW`), joins group `224.0.0.251:5353` via `IPMreqn` (falls
+  back to `IPMreq`), re-resolves the NIC IPv4 per query so DHCP changes need no
+  restart, and answers `A` with an authoritative record and `AAAA` with an
+  `NSEC` negative answer (RFC 6762 §6.1, synthesized: `TypeBitMap` =
+  `{dns.TypeA}`, no `NSEC` bit set). `ANY` returns both (§6.5). Other types
+  intentionally unimplemented.
 
 ## Conventions
 

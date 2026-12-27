@@ -22,7 +22,7 @@ numbered file here.
 | [ADR-005](005-multicast-ttl.md) | Multicast TTL 255 | Accepted | Y-statement |
 | [ADR-006](006-ip4-to4.md) | `ip4.To4()` at the record, not just at the source | Accepted | Y-statement |
 | [ADR-007](007-structured-logging.md) | Structured logging with `log/slog`, level chosen by flag | Accepted | Nygard |
-| [ADR-008](008-static-config.md) | Static configuration in package-level vars | Accepted (limitation) | Nygard |
+| [ADR-008](008-static-config.md) | Static configuration in package-level vars | Superseded by ADR-019 | Nygard |
 | [ADR-009](009-reread-ipv4.md) | Re-read the interface IPv4 on every query | Accepted | Y-statement |
 | [ADR-010](010-graceful-shutdown.md) | Graceful shutdown via a context-watching closer goroutine | Proposed (deferred) | Nygard |
 | [ADR-011](011-lint-format.md) | Lint and format via golangci-lint v2 | Accepted | Nygard |
@@ -33,6 +33,8 @@ numbered file here.
 | [ADR-016](016-response-shape.md) | Two response shapes, chosen by source port | Accepted | MADR |
 | [ADR-017](017-nsec-negative-aaaa.md) | Answer AAAA queries with an NSEC negative answer | Accepted | MADR |
 | [ADR-018](018-taskfile-for-repeated-commands.md) | Repeated command sequences live in the Taskfile | Accepted | Nygard |
+| [ADR-019](019-config-value.md) | Configuration is a value, not package-level vars | Accepted (supersedes ADR-008) | Nygard |
+| [ADR-020](020-mdns-linux-tag.md) | The pure `internal/mdns` package carries the linux build tag | Accepted | Nygard |
 
 ## Reference material
 

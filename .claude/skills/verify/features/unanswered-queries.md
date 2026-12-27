@@ -5,7 +5,7 @@ a record type it does not serve, or a packet that is a response gets no reply, s
 the link is not polluted with wrong answers.
 ## Sub-features
 
-- `ignore-unpublished` a query for a name outside `vhosts` gets no reply.
+- `ignore-unpublished` a query for a name outside `mdns.Config.Hosts` gets no reply.
 - `ignore-other-types` SRV and PTR queries get no reply, even for a published
   name. AAAA is no longer in this list: it is answered with an NSEC negative
   record, see [`answer-local-name.md`](./answer-local-name.md).
@@ -55,7 +55,7 @@ Preconditions:
 - `other.local` may genuinely be answered by some other host on the network. Check
   `reply_source`. A reply from anywhere other than this container is not a
   failure of this responder.
-- The name match is exact against `vhosts`. Every key there is a lowercase FQDN
+- The name match is exact against `mdns.Config.Hosts`. Every key there is a lowercase FQDN
   with a trailing dot, and `TestVhostsMatch` fails the build if one is not, so a
   published name that does not answer points at the matching code, not the map.
 - Success for the malformed case means the process is still alive. Check
