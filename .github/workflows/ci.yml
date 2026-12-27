@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: setup go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: setup task
+        uses: go-task/setup-task@v2
+        with:
+          version: 3.55.0
+
+      - name: install golangci-lint
+        uses: golangci/golangci-lint-action@v10
+        with:
+          version-file: .golangci-lint-version
+          install-only: true
+
+      - name: check
+        run: task check
+
+      - name: fmt-check
+        run: task fmt-check
