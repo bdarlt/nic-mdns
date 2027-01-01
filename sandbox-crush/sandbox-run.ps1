@@ -42,7 +42,6 @@ $runArgs = @('run', '-it', '--rm') + $envFlags + @(
     '-v', "${sbx}/crush.json:/root/.config/crush/crush.json:ro",
     '-v', "$HOME/.local/share/open-pstack/pstack/skills:/root/.config/crush/skills:ro",
     '-v', 'crush-go-mod:/go/pkg/mod',
-    
     '-v', 'crush-go-build:/root/.cache/go-build',
     'crush-go-sandbox', '--yolo'
 )
