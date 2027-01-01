@@ -2,14 +2,13 @@ version: "3"
 
 env:
   GOOS: linux
-  GOARCH: amd64
 
 tasks:
   build:
     desc: Cross-build for Linux (the "it compiles" check on this repo)
     cmds:
       - mkdir -p ./bin
-      - GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o bin/nic-mdns
+      - go build -trimpath -ldflags="-s -w" -o bin/nic-mdns
     sources:
       - "**/*.go"
       - go.mod
@@ -20,7 +19,7 @@ tasks:
   vet:
     desc: go vet against the real (Linux) target
     cmds:
-      - GOOS=linux GOARCH=amd64 go vet ./...
+      - GOOS=linux go vet ./...
 
   lint:
     desc: golangci-lint (v2 config in .golangci.yml)
